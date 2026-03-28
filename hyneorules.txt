@@ -1,0 +1,199 @@
+# HyTopia Neo Guidelines
+
+## 🚨 READ FIRST 🚨
+
+1. Read this entire file top to bottom
+2. Read `CODEBASE_DOCUMENTATION.md` in full before touching any code
+
+---
+
+## Overview
+
+HyTopia Neo is a modular multiplayer voxel game framework. Architecture:
+- **Core:** Plugin registration system + Colyseus networking layer
+- **Server:** TypeScript, Colyseus, Rapier physics, 60 Hz fixed tick
+- **Client:** React 19, Three.js, WebGL, dual-timestep loop (variable rAF + fixed 60 Hz)
+- **State sync:** Colyseus Schema (MapSchema) — zero boilerplate network sync
+- **Workspace:** pnpm monorepo (`packages/core`, `packages/plugin-*`, `packages/template-*`)
+
+---
+
+## Commands
+
+```bash
+pnpm install                # Install all workspace deps
+pnpm run build              # Build core + all plugins (run after schema changes)
+pnpm run sandbox-client     # Start client dev server
+pnpm run sandbox-server     # Start game server (port 8181)
+pnpm run sandbox-package    # Package for distribution
+```
+
+After any TypeScript/schema change: **rebuild before testing.**
+```bash
+pnpm run build
+```
+
+---
+
+## Plugin Architecture
+
+Every feature is a plugin. A plugin has three parts:
+
+### Shared (Colyseus Schema state)
+```typescript
+// packages/plugin-foo/src/shared/FooState.ts
+import { Schema, MapSchema, type } from "@colyseus/schema"
+import { PluginState } from "@hytopia-neo/core"
+
+export class FooState extends PluginState {
+  @type({ map: FooPlayerData })
+  players = new MapSchema<FooPlayerData>()
+}
+```
+
+### Server
+```typescript
+// packages/plugin-foo/src/server/index.ts
+import { ServerPlugin, ServerRuntime } from "@hytopia-neo/core"
+import { FooState } from "../shared/FooState"
+
+const FooPluginServer: ServerPlugin = {
+  id: "foo",
+  name: "Foo Plugin",
+  version: "1.0.0",
+  dependencies: ["dep-plugin-id"],
+  async init(runtime: ServerRuntime): Promise<FooState> {
+    const state = new FooState()
+    runtime.addInterface("foo", myFooImpl)
+    runtime.onMessage("foo:do-thing", (client, payload) => { ... })
+    runtime.addSystem(ServerSystemPhase.UPDATE, () => { ... })
+    return state
+  }
+}
+```
+
+### Client
+```typescript
+// packages/plugin-foo/src/client/index.tsx
+import { ClientPlugin, ClientRuntime } from "@hytopia-neo/core"
+import { FooState } from "../shared/FooState"
+
+const FooPluginClient: ClientPlugin = {
+  id: "foo",
+  name: "Foo Plugin",
+  version: "1.0.0",
+  dependencies: [],
+  async init(runtime: ClientRuntime, state: FooState): Promise<void> {
+    runtime.addOverlay(<FooOverlay />)
+    runtime.addSystem(ClientSystemPhase.FIXED_UPDATE, (ctx) => { ... })
+  }
+}
+```
+
+---
+
+## Code Standards
+
+- TypeScript only, ESM imports
+- Extend `PluginState` for all shared state; use `@type` decorators
+- Plugin IDs must match exactly between server and client (used as map key in `GameState.plugins`)
+- Use interface registry for inter-plugin communication — **never import plugin internals directly**
+- No magic numbers — use named constants or config files
+- No redundant inline comments
+- Minification-safe: use `instanceof`, never `constructor.name`
+
+---
+
+## Interface Pattern (inter-plugin coupling)
+
+```typescript
+// Provider
+runtime.addInterface("voxel-world", voxelWorldImpl)
+
+// Consumer
+const world = runtime.getInterface<VoxelWorldInterface>("voxel-world")
+// Server only: await if init order not guaranteed
+const world = await runtime.waitForInterface<VoxelWorldInterface>("voxel-world")
+```
+
+Interface IDs are plain strings — keep them stable across versions.
+
+---
+
+## State Sync Rules
+
+- All state that needs to be networked MUST live in a Colyseus Schema (extends `PluginState`)
+- Use `MapSchema` for per-player data (key = sessionId or userId)
+- Mark player cleanup: always remove from MapSchema in `onClientLeave`
+- Do NOT import/export plugin states between plugins — use interfaces
+
+---
+
+## System Phases
+
+| Use case | Phase |
+|----------|-------|
+| Position send / physics | `ClientSystemPhase.FIXED_UPDATE` (60 Hz) |
+| Camera look / input read | `ClientSystemPhase.PRE_UPDATE` (every frame) |
+| Mesh sync / rendering | `ClientSystemPhase.UPDATE` (every frame) |
+| Server game logic | `ServerSystemPhase.UPDATE` |
+
+---
+
+## Adding a New Plugin
+
+1. Copy `packages/plugin-template` → `packages/plugin-yourname`
+2. Update `package.json`: name, version, description
+3. Create `shared/`, `server/`, `client/` dirs following existing plugin patterns
+4. Shared state extends `PluginState`
+5. Add plugin to `packages/template-sandbox/src/server.ts` and `client.tsx`
+6. Run `pnpm run build`
+7. Assets go in `assets/__generated/<plugin-name>/` (auto-included in zip)
+
+---
+
+## Asset Conventions
+
+- Block textures: referenced in map `blockTypes[].textureUri`
+- Player models: `shared/playerModelPaths.ts` → copied to `assets/__generated/`
+- Generated assets: always write to `assets/__generated/<plugin>/` not `assets/` root
+- Map: `assets/map.json` (raw) or `assets/__generated/voxel-world/map.optimized.json` (optimized v3)
+
+---
+
+## Networking
+
+- One Colyseus room: `"game"` (auto-created)
+- Server port: 8181
+- Auth: client joins with `{ lobbyId?, sessionToken? }`; prod validates against Hytopia matchmaking API; dev auto-assigns "Player 1", "Player 2", etc.
+- Client reconnect: auto-reloads page on disconnect
+
+---
+
+## Gotchas
+
+1. **Build after schema changes** — Colyseus schema changes need `pnpm run build` or clients get wrong types
+2. **Plugin init order matters** — plugins init in the order they're added to the builder; dependencies must be added first
+3. **Interface availability** — use `waitForInterface` on server if init order is uncertain; on client use `getInterface` only after your dependency has inited
+4. **Fixed step max** — client fixed loop runs max 5 steps per frame; don't assume exactly 60 Hz in wall time
+5. **ClientOnly plugins** — set `clientOnly: true` on client plugin if there's no server counterpart; don't add a state entry for them
+6. **Web Workers** — voxel-world-renderer uses workers for meshing/lighting; don't block the main thread with heavy computation
+7. **MapSchema cleanup** — always delete player entries in `onClientLeave`; stale entries stay synced to all clients
+8. **Assets in __generated** — only `assets/__generated/` is included in the final package zip; don't put runtime assets elsewhere
+
+---
+
+## Git Rules
+
+- Never commit directly to `main`
+- Always use feature branches: `feature/`, `fix/`, `refactor/`, etc.
+- Never squash merge — use `gh pr merge --merge`
+- Create PR when work is complete; always link the PR URL
+
+---
+
+## References
+
+- Colyseus docs: https://docs.colyseus.io
+- Three.js docs: https://threejs.org/docs
+- Hytopia docs: https://docs.hytopia.com
