@@ -1,0 +1,62 @@
+{
+  "name": "@hytopia.com/neo-template-sandbox",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "server": "./src/server/index.ts"
+  },
+  "scripts": {
+    "dev": "tsx ./scripts/dev.ts",
+    "client": "tsx ./scripts/dev-client.ts",
+    "client:once": "vite --port 8180",
+    "server": "tsx ./scripts/dev-server.ts",
+    "server:once": "tsx --tsconfig tsconfig.server.json src/server.ts",
+    "server:watch": "tsx watch --tsconfig tsconfig.server.json src/server.ts",
+    "package": "npm run build:client && npm run build:server && npm run build:package",
+    "build:client": "vite build --outDir dist/assets/__client",
+    "build:server": "tsx ./scripts/build-server.ts",
+    "build:package": "tsx ./scripts/package.ts"
+  },
+  "dependencies": {
+    "@hytopia.com/neo-core": "workspace:*",
+    "@hytopia.com/neo-plugin-auth": "workspace:*",
+    "@hytopia.com/neo-plugin-block-interaction": "workspace:*",
+    "@hytopia.com/neo-plugin-block-overlay": "workspace:*",
+    "@hytopia.com/neo-plugin-crosshair": "workspace:*",
+    "@hytopia.com/neo-plugin-creative-inventory": "workspace:*",
+    "@hytopia.com/neo-plugin-gradient-skybox": "workspace:*",
+    "@hytopia.com/neo-plugin-ingame-purchases": "workspace:*",
+    "@hytopia.com/neo-plugin-movement": "workspace:*",
+    "@hytopia.com/neo-plugin-player-nameplates": "workspace:*",
+    "@hytopia.com/neo-plugin-player-cosmetics": "workspace:*",
+    "@hytopia.com/neo-plugin-qr-code": "workspace:*",
+    "@hytopia.com/neo-plugin-simple-fake-cursor": "workspace:*",
+    "@hytopia.com/neo-plugin-simple-hotbar": "workspace:*",
+    "@hytopia.com/neo-plugin-simple-player-renderer": "workspace:*",
+    "@hytopia.com/neo-plugin-threejs-renderer": "workspace:*",
+    "@hytopia.com/neo-plugin-voxel-world": "workspace:*",
+    "@hytopia.com/neo-plugin-voxel-world-renderer": "workspace:*",
+    "@hytopia.com/neo-plugin-welcome-screen": "workspace:*",
+    "@tailwindcss/vite": "^4.2.1",
+    "archiver": "^7.0.1",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "tailwindcss": "^4.2.1",
+    "tsx": "^4.21.0",
+    "vite-plugin-singlefile": "^2.3.2"
+  },
+  "peerDependencies": {
+    "@colyseus/schema": "^4.0.19"
+  },
+  "devDependencies": {
+    "@types/archiver": "^7.0.0",
+    "@types/node": "^25.5.0",
+    "@types/react": "19.2.0",
+    "@types/react-dom": "19.2.0",
+    "@vitejs/plugin-react": "^5.2.0",
+    "babel-plugin-react-compiler": "^1.0.0",
+    "esbuild": "^0.27.4",
+    "vite": "^7.3.1"
+  }
+}

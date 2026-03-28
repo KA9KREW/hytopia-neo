@@ -1,0 +1,28 @@
+{
+  "name": "@hytopia.com/neo-plugin-qr-code",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./server": {
+      "types": "./dist/server/index.d.ts",
+      "default": "./dist/server/index.js"
+    }
+  },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@hytopia.com/neo-core": "workspace:*",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/node": "^25.5.0",
+    "@types/qrcode": "^1.5.5",
+    "typescript": "^5.9.3"
+  },
+  "peerDependencies": {
+    "@colyseus/schema": "^4.0.19"
+  }
+}

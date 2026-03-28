@@ -1,0 +1,52 @@
+{
+    "name": "@hytopia.com/neo-core",
+    "version": "0.0.1",
+    "private": true,
+    "type": "module",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        },
+        "./server": {
+            "types": "./dist/server/index.d.ts",
+            "default": "./dist/server/index.js"
+        },
+        "./client": {
+            "types": "./dist/client/index.d.ts",
+            "default": "./dist/client/index.js"
+        },
+        "./shared": {
+            "types": "./dist/shared/index.d.ts",
+            "default": "./dist/shared/index.js"
+        },
+        "./shared/cert": {
+            "types": "./dist/shared/SSL.d.ts",
+            "default": "./dist/shared/SSL.js"
+        },
+        "./shared/utils": {
+            "types": "./dist/shared/utils/index.d.ts",
+            "default": "./dist/shared/utils/index.js"
+        }
+    },
+    "scripts": {
+        "dev": "tsx watch src/index.ts",
+        "build": "tsc -p tsconfig.build.json"
+    },
+    "dependencies": {
+        "@colyseus/schema": "^4.0.15",
+        "colyseus": "^0.17.8",
+        "express": "^5.2.1",
+        "react": "19.2.0",
+        "react-dom": "19.2.0",
+        "tslib": "^2.8.1"
+    },
+    "devDependencies": {
+        "@colyseus/sdk": "^0.17.35",
+        "@types/express": "^5.0.6",
+        "@types/node": "^25.5.0",
+        "@types/react": "19.2.7",
+        "@types/react-dom": "19.2.3",
+        "typescript": "^5.9.3"
+    }
+}

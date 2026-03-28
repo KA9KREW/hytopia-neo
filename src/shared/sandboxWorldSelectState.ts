@@ -1,0 +1,24 @@
+import { ArraySchema, type } from "@colyseus/schema";
+import { PluginState } from "@hytopia.com/neo-core/shared";
+
+export const SANDBOX_WORLD_SELECT_MESSAGE = "sandbox-world-select:choose";
+export const SANDBOX_SAVE_NOW_MESSAGE = "sandbox-world-select:save-now";
+export const SANDBOX_LOAD_SAVE_MESSAGE = "sandbox-world-select:load-save";
+export const SANDBOX_EXIT_TO_MENU_MESSAGE = "sandbox-world-select:exit-to-menu";
+export const SANDBOX_MENU_NOTIFY_MESSAGE = "sandbox-world-select:menu-notify";
+
+export class SandboxWorldSelectState extends PluginState {
+    @type("boolean") worldReady = false;
+    @type(["string"]) availableMaps = new ArraySchema<string>();
+    @type("string") currentMapId = "";
+    /** True while the server is reading/parsing a map (large JSON can take a while). */
+    @type("boolean") mapLoading = false;
+    /** Set when map resolution or load fails; cleared on the next choose attempt. */
+    @type("string") mapLoadError = "";
+    /** 0–100 from server while loading; use for the progress bar. */
+    @type("number") mapLoadPercent = 0;
+    @type("string") mapLoadPhase = "";
+    @type("string") mapLoadDetail = "";
+    /** Increments every second while loading (shows server is alive during JSON.parse). */
+    @type("number") mapLoadHeartbeat = 0;
+}

@@ -1,0 +1,3 @@
+packages:
+  - "base/core"
+  - "base/plugin-*"

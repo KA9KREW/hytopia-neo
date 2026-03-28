@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+*.tsbuildinfo
+.vite/
+
+# Secrets — never commit (use .env.example as a template)
+.env
+.env.local
+.env.*.local
+
+# Local world saves (omit from repo by default)
+data/world-saves/*.json
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Exceeds GitHub 100MB file limit — use Git LFS or host separately if you need it tracked
+assets/maps/6.5 Million Blocks.json

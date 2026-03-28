@@ -1,0 +1,40 @@
+{
+  "name": "@hytopia.com/neo-plugin-movement",
+  "version": "0.0.1",
+  "type": "module",
+  "exports": {
+    "./client": {
+      "types": "./dist/client/index.d.ts",
+      "default": "./dist/client/index.js"
+    },
+    "./server": {
+      "types": "./dist/server/index.d.ts",
+      "default": "./dist/server/index.js"
+    },
+    "./shared": {
+      "types": "./dist/shared/index.d.ts",
+      "default": "./dist/shared/index.js"
+    }
+  },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@hytopia.com/neo-core": "workspace:*",
+    "@hytopia.com/neo-plugin-threejs-renderer": "workspace:*",
+    "@hytopia.com/neo-plugin-voxel-world": "workspace:*",
+    "react": "^19.2.0",
+    "three": "^0.183.2",
+    "tslib": "^2.8.1"
+  },
+  "devDependencies": {
+    "@types/node": "^25.5.0",
+    "@types/react": "^19.2.7",
+    "@types/three": "^0.183.1",
+    "typescript": "^5.9.3"
+  },
+  "peerDependencies": {
+    "@colyseus/schema": "^4.0.19"
+  }
+}

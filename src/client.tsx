@@ -1,0 +1,42 @@
+import { ClientBuilder } from "@hytopia.com/neo-core/client";
+import AuthPluginClient from "@hytopia.com/neo-plugin-auth/client";
+import PluginMovementClient from "@hytopia.com/neo-plugin-movement/client";
+import PluginPlayerNameplatesClient from "@hytopia.com/neo-plugin-player-nameplates/client";
+import PluginThreeJSRendererClient from "@hytopia.com/neo-plugin-threejs-renderer/client";
+import PluginVoxelWorldRendererClient from "@hytopia.com/neo-plugin-voxel-world-renderer/client";
+import PluginVoxelWorldClient from "@hytopia.com/neo-plugin-voxel-world/client";
+import PluginSandboxWorldSelectClient from "./client/sandboxWorldSelectClient.tsx";
+import PluginGradientSkyboxClient from "@hytopia.com/neo-plugin-gradient-skybox/client";
+import PluginBlockOverlayClient from "@hytopia.com/neo-plugin-block-overlay/client";
+import PluginSimpleHotbarClient from "@hytopia.com/neo-plugin-simple-hotbar/client";
+import PluginSimpleFakeCursorClient from "@hytopia.com/neo-plugin-simple-fake-cursor/client";
+import PluginBlockInteractionClient from "@hytopia.com/neo-plugin-block-interaction/client";
+import PluginCreativeInventoryClient from "@hytopia.com/neo-plugin-creative-inventory/client";
+import PluginSimplePlayerRendererClient from "@hytopia.com/neo-plugin-simple-player-renderer/client";
+import PluginPlayerCosmeticsClient from "@hytopia.com/neo-plugin-player-cosmetics/client";
+import PluginCrosshairClient from "@hytopia.com/neo-plugin-crosshair/client";
+
+async function main() {
+    const builder = new ClientBuilder();
+    builder.addPlugin(AuthPluginClient());
+    builder.addPlugin(PluginThreeJSRendererClient());
+    builder.addPlugin(PluginVoxelWorldClient());
+    builder.addPlugin(PluginVoxelWorldRendererClient());
+    builder.addPlugin(PluginMovementClient());
+    builder.addPlugin(PluginPlayerNameplatesClient());
+    builder.addPlugin(PluginGradientSkyboxClient());
+    builder.addPlugin(PluginBlockOverlayClient());
+    builder.addPlugin(PluginSimpleHotbarClient());
+    builder.addPlugin(PluginSimpleFakeCursorClient());
+    builder.addPlugin(PluginBlockInteractionClient());
+    builder.addPlugin(PluginCreativeInventoryClient());
+    builder.addPlugin(PluginSimplePlayerRendererClient());
+    builder.addPlugin(PluginPlayerCosmeticsClient());
+    builder.addPlugin(PluginCrosshairClient());
+    builder.addPlugin(PluginSandboxWorldSelectClient());
+
+    const runtime = await builder.build();
+    runtime.start();
+}
+
+main();
