@@ -83,7 +83,6 @@ export function initPlayerCosmeticsClientGame(runtime: ClientRuntime, state: Pla
         return null;
     }
 
-    const localSessionId = room.sessionId;
     const sessions = new Map<string, SessionCosmeticsState>();
     const appliedLoadoutRaw = new Map<string, string>();
 
@@ -91,7 +90,7 @@ export function initPlayerCosmeticsClientGame(runtime: ClientRuntime, state: Pla
         const sessionState = sessions.get(sessionId);
         if (!sessionState || sessionState.token !== token) return;
 
-        const playerObject = playerRenderer.getRemotePlayerObject(sessionId);
+        const playerObject = playerRenderer.getPlayerAppearanceRoot(sessionId);
         if (!playerObject) return;
 
         restoreHiddenNodes(playerObject, sessionState.hiddenByUuid);
@@ -109,7 +108,7 @@ export function initPlayerCosmeticsClientGame(runtime: ClientRuntime, state: Pla
                 const currentSessionState = sessions.get(sessionId);
                 if (!currentSessionState || currentSessionState.token !== token) return;
 
-                const currentPlayerObject = playerRenderer.getRemotePlayerObject(sessionId);
+                const currentPlayerObject = playerRenderer.getPlayerAppearanceRoot(sessionId);
                 if (!currentPlayerObject) return;
                 attachHairToPlayer(currentPlayerObject, hairTemplate);
             }
@@ -121,7 +120,7 @@ export function initPlayerCosmeticsClientGame(runtime: ClientRuntime, state: Pla
                 const currentSessionState = sessions.get(sessionId);
                 if (!currentSessionState || currentSessionState.token !== token) return;
 
-                const currentPlayerObject = playerRenderer.getRemotePlayerObject(sessionId);
+                const currentPlayerObject = playerRenderer.getPlayerAppearanceRoot(sessionId);
                 if (!currentPlayerObject) return;
                 if (!currentSessionState.materialsCloned) {
                     cloneAppearanceMaterials(currentPlayerObject);
@@ -142,7 +141,7 @@ export function initPlayerCosmeticsClientGame(runtime: ClientRuntime, state: Pla
             const currentSessionState = sessions.get(sessionId);
             if (!currentSessionState || currentSessionState.token !== token) return;
 
-            const currentPlayerObject = playerRenderer.getRemotePlayerObject(sessionId);
+            const currentPlayerObject = playerRenderer.getPlayerAppearanceRoot(sessionId);
             if (!currentPlayerObject) return;
 
             const attached = attachCosmeticToSlot(currentPlayerObject, slot, template);
@@ -161,8 +160,6 @@ export function initPlayerCosmeticsClientGame(runtime: ClientRuntime, state: Pla
 
     runtime.addSystem("POST_UPDATE", () => {
         for (const [sessionId, entry] of state.players.entries()) {
-            if (sessionId === localSessionId) continue;
-
             const loadoutRaw = entry.loadoutJson?.trim() ?? "";
             let sessionState = sessions.get(sessionId);
 
@@ -213,7 +210,7 @@ export function initPlayerCosmeticsClientGame(runtime: ClientRuntime, state: Pla
         for (const [sessionId, sessionState] of sessions.entries()) {
             if (state.players.has(sessionId)) continue;
 
-            const playerObject = playerRenderer.getRemotePlayerObject(sessionId);
+            const playerObject = playerRenderer.getPlayerAppearanceRoot(sessionId);
             if (playerObject) {
                 restoreHiddenNodes(playerObject, sessionState.hiddenByUuid);
                 clearAllCosmeticSockets(playerObject);

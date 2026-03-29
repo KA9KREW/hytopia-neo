@@ -1,4 +1,5 @@
 import type { ClientRuntime, ClientSystemContext } from "@hytopia.com/neo-core/client";
+import type { Vector3 } from "three";
 import { Logger } from "@hytopia.com/neo-core/shared/utils";
 import type { ThreeJSRendererInterface } from "@hytopia.com/neo-plugin-threejs-renderer/client";
 import type { VoxelWorldClientInterface } from "@hytopia.com/neo-plugin-voxel-world/client";
@@ -23,6 +24,12 @@ const CHUNK_INDEX_STRIDE = 100_000;
 const RENDER_DISTANCE_CHUNKS = 15;
 const RENDER_DISTANCE_MIN_CHUNKS = 4;
 const RENDER_DISTANCE_MAX_CHUNKS = 32;
+
+type MovementLocalEye = { getLogicalEye: () => Vector3 };
+
+function getMovementEyeWorld(runtime: ClientRuntime, fallback: Vector3): Vector3 {
+    return runtime.getInterface<MovementLocalEye>("movement-local-eye")?.getLogicalEye() ?? fallback;
+}
 
 function createLightDebugHud(): HTMLDivElement {
     const el = document.createElement("div");
@@ -199,10 +206,11 @@ export default async function WorldRendererGame(runtime: ClientRuntime) {
         const dt = Math.min(0.12, (now - lastFrameMs) / 1000);
         lastFrameMs = now;
         if (threeJS?.isInitialized()) {
+            const cam = threeJS.getCamera();
             applyUnderwaterVisuals(
                 threeJS.getScene(),
                 voxelWorld,
-                threeJS.getCamera(),
+                getMovementEyeWorld(runtime, cam.position),
                 opaqueMaterial,
                 transparentMaterial,
                 dt,
@@ -240,7 +248,7 @@ export default async function WorldRendererGame(runtime: ClientRuntime) {
         const threeJS = runtime.getInterface<ThreeJSRendererInterface>("renderer");
         if (!threeJS) return;
 
-        const cam = threeJS.getCamera().position;
+        const cam = getMovementEyeWorld(runtime, threeJS.getCamera().position);
         const wx = Math.floor(cam.x);
         const wy = Math.floor(cam.y);
         const wz = Math.floor(cam.z);

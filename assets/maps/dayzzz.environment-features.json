@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "features": [
+    {
+      "kind": "farm",
+      "modelUrl": "/assets/models/dayz/structures/well.gltf",
+      "x": 65,
+      "y": 37,
+      "z": 4,
+      "yawDeg": 117,
+      "scale": 1.0305052309995517
+    },
+    {
+      "kind": "town",
+      "modelUrl": "/assets/models/dayz/structures/market-stall-large-1.gltf",
+      "x": 22,
+      "y": 30,
+      "z": 108,
+      "yawDeg": 142,
+      "scale": 1
+    },
+    {
+      "kind": "town",
+      "modelUrl": "/assets/models/dayz/structures/park-bench.gltf",
+      "x": 20,
+      "y": 35,
+      "z": 31,
+      "yawDeg": 317,
+      "scale": 1
+    },
+    {
+      "kind": "city",
+      "modelUrl": "/assets/models/dayz/structures/wood-barricade-1.gltf",
+      "x": 107,
+      "y": 39,
+      "z": 51,
+      "yawDeg": 257,
+      "scale": 1
+    },
+    {
+      "kind": "farm",
+      "modelUrl": "/assets/models/dayz/structures/tent.gltf",
+      "x": 66,
+      "y": 35,
+      "z": 50,
+      "yawDeg": 295,
+      "scale": 1.0874470088863746
+    },
+    {
+      "kind": "town",
+      "modelUrl": "/assets/models/dayz/structures/market-stall-large-2.gltf",
+      "x": 103,
+      "y": 35,
+      "z": 129,
+      "yawDeg": 51,
+      "scale": 1
+    },
+    {
+      "kind": "farm",
+      "modelUrl": "/assets/models/dayz/structures/campfire-unlit.gltf",
+      "x": 139,
+      "y": 45,
+      "z": 11,
+      "yawDeg": 173,
+      "scale": 0.9557389027788303
+    },
+    {
+      "kind": "town",
+      "modelUrl": "/assets/models/dayz/structures/weapon-bench.gltf",
+      "x": 143,
+      "y": 40,
+      "z": 89,
+      "yawDeg": 83,
+      "scale": 1
+    },
+    {
+      "kind": "town",
+      "modelUrl": "/assets/models/dayz/structures/street-lamp-1.gltf",
+      "x": 6,
+      "y": 32,
+      "z": 69,
+      "yawDeg": 110,
+      "scale": 1
+    },
+    {
+      "kind": "farm",
+      "modelUrl": "/assets/models/dayz/structures/barrel-wood-1.gltf",
+      "x": 58,
+      "y": 29,
+      "z": 127,
+      "yawDeg": 20,
+      "scale": 1.0213772362214513
+    },
+    {
+      "kind": "town",
+      "modelUrl": "/assets/models/dayz/npcs/cook.gltf",
+      "x": 23,
+      "y": 30,
+      "z": 108,
+      "yawDeg": 142,
+      "scale": 1,
+      "traderId": "trader:town:23:108",
+      "traderSpecialty": "food",
+      "isTrader": true
+    },
+    {
+      "kind": "town",
+      "modelUrl": "/assets/models/dayz/npcs/blacksmith.gltf",
+      "x": 144,
+      "y": 40,
+      "z": 89,
+      "yawDeg": 263,
+      "scale": 1,
+      "traderId": "trader:town:144:89",
+      "traderSpecialty": "gear",
+      "isTrader": true
+    },
+    {
+      "kind": "town",
+      "modelUrl": "/assets/models/dayz/npcs/merchant.gltf",
+      "x": 104,
+      "y": 35,
+      "z": 129,
+      "yawDeg": 231,
+      "scale": 1,
+      "traderId": "trader:town:104:129",
+      "traderSpecialty": "materials",
+      "isTrader": true
+    }
+  ]
+}

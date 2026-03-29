@@ -121,6 +121,7 @@ export default function PluginGradientSkyboxClient(): ClientPlugin {
             });
 
             const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16), skyMaterial);
+            skyMesh.name = "hytopia-gradient-skybox";
             skyMesh.renderOrder = -1000;
             skyMesh.frustumCulled = false;
             scene.add(skyMesh);

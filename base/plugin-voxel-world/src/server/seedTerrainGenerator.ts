@@ -20,6 +20,8 @@ import type { WriteStream } from "node:fs";
 import { finished } from "node:stream/promises";
 import { gzipSync } from "node:zlib";
 
+import type { SeedPlacedEnvironmentFeature } from "./seedEnvironmentFeatures.js";
+
 /** Matches voxel server RawBlockType shape (subset used when writing map JSON). */
 export type SeedMapBlockType = {
     id: number;
@@ -34,6 +36,8 @@ export type SeedMapBlockType = {
 export type SeedTerrainMapJson = {
     blockTypes: SeedMapBlockType[];
     blocks: Record<string, number>;
+    /** Optional GLB placements from seeded POI pass (see `placeSeedEnvironmentFeatures`). */
+    environmentFeatures?: SeedPlacedEnvironmentFeature[];
 };
 
 const CHUNK_SIZE = 16;
@@ -43,6 +47,8 @@ const VOXEL_CHUNK_AREA = CHUNK_SIZE * CHUNK_SIZE;
 const VOXEL_CHUNK_VOLUME = CHUNK_SIZE * VOXEL_CHUNK_HEIGHT * CHUNK_SIZE;
 
 const SEA_LEVEL = 62;
+/** Match TerrainGenerator: shallow water sheet, not a tall column per XZ. */
+const SEED_WATER_COLUMN_MAX_DEPTH = 6;
 const BASE_HEIGHT = 36;
 const HEIGHT_VAR = 52;
 const HEIGHT_NOISE_SCALE = 0.032;
@@ -92,6 +98,10 @@ const EXTRA_BLOCK_DEFS: readonly ExtraBlockDef[] = [
     { name: "deepslate-sapphire-ore", file: "deepslate-sapphire-ore.png" },
     { name: "deepslate-emerald-ore", file: "deepslate-emerald-ore.png" },
     { name: "deepslate-ruby-ore", file: "deepslate-ruby-ore.png" },
+    { name: "ruby-ore", file: "ruby-ore.png" },
+    { name: "mushroom-stem", file: "mushroom-stem.png", uriDir: "blocks" },
+    { name: "brown-mushroom-block", file: "brown-mushroom-block.png", uriDir: "blocks" },
+    { name: "red-mushroom-block", file: "red-mushroom-block.png", uriDir: "blocks" },
     { name: "water", file: "water.png", isLiquid: true, transparent: true, uriDir: "blocks" },
     { name: "lava", file: "lava.png", isLiquid: true, transparent: true, uriDir: "blocks" },
     /** Short names + World Editor `TerrainBlockMap` names (same textures, `resolveBlock`-style lookup). */
@@ -107,7 +117,13 @@ const EXTRA_BLOCK_DEFS: readonly ExtraBlockDef[] = [
     { name: "mossy-cobblestone", file: "mossy-cobblestone.png", uriDir: "blocks" },
 ];
 
-function mergeExtraBlockTypes(blockTypes: SeedMapBlockType[]): SeedMapBlockType[] {
+/** Ore entries merged by {@link mergeExtraBlockTypes} — used to validate editor / seed maps. */
+export const SANDBOX_MERGED_ORE_BLOCK_NAMES: readonly string[] = EXTRA_BLOCK_DEFS.map(d => d.name).filter(n =>
+    n.endsWith("-ore"),
+);
+
+/** Ensures ores, liquids, mushrooms, etc. exist for sandbox + World Editor gen when `assets/map.json` omits them. */
+export function mergeExtraBlockTypes(blockTypes: SeedMapBlockType[]): SeedMapBlockType[] {
     const byName = new Map(blockTypes.map(b => [b.name, b]));
     let maxId = blockTypes.reduce((m, b) => Math.max(m, b.id), 0);
 
@@ -241,6 +257,12 @@ function smoothNoise3D(seed: number, x: number, y: number, z: number): number {
 function blockIdByName(blockTypes: SeedMapBlockType[], name: string, fallback: number): number {
     for (const bt of blockTypes) {
         if (bt.name === name) {
+            return bt.id;
+        }
+    }
+    const n = name.toLowerCase();
+    for (const bt of blockTypes) {
+        if (bt.name && bt.name.toLowerCase() === n) {
             return bt.id;
         }
     }
@@ -731,7 +753,7 @@ async function writeSeedOptimizedSidecarJson(
             await sleepYield();
         }
     }
-    writeFileSync(outPath, JSON.stringify({ version: 3, blockTypes, chunks: chunkList }), "utf8");
+    writeFileSync(outPath, JSON.stringify({ version: 3, blockTypes, chunks: chunkList }, null, 2), "utf8");
 }
 
 export type SeedTerrainRuntime = {
@@ -1034,7 +1056,7 @@ export async function writeThinProceduralSeedMapFiles(
     progress?.onProgress?.(5, "Writing procedural map metadata…");
     await sleepYield();
     const stubMap = { blockTypes: rt.blockTypes, blocks: {} as Record<string, number> };
-    writeFileSync(mapJsonPath, JSON.stringify(stubMap));
+    writeFileSync(mapJsonPath, JSON.stringify(stubMap, null, 2));
     const sidecarPath = mapJsonPath.replace(/\.json$/i, ".optimized.json");
     const optimizedPayload = {
         version: 3 as const,
@@ -1042,7 +1064,7 @@ export async function writeThinProceduralSeedMapFiles(
         chunks: [] as { x: number; z: number; blocks: string }[],
         thinProcedural: meta,
     };
-    writeFileSync(sidecarPath, JSON.stringify(optimizedPayload));
+    writeFileSync(sidecarPath, JSON.stringify(optimizedPayload, null, 2));
     progress?.onProgress?.(100, "Procedural world ready (terrain generated on demand).");
 }
 
@@ -1162,7 +1184,8 @@ function runSeedTerrainSingleColumn(
     if (water > 0) {
         if (yMax >= SEA_LEVEL && surfaceY < SEA_LEVEL) {
             const waterTop = Math.min(SEA_LEVEL, yMax);
-            for (let y = surfaceY + 1; y <= waterTop; y++) {
+            const waterBottom = Math.max(surfaceY + 1, waterTop - SEED_WATER_COLUMN_MAX_DEPTH + 1);
+            for (let y = waterBottom; y <= waterTop; y++) {
                 if (isCaveCarve(seedNum, wx, y, wz, surfaceY)) {
                     continue;
                 }
@@ -1173,7 +1196,8 @@ function runSeedTerrainSingleColumn(
             const thinSeaY = effectiveSurfaceYForWorldHeight(SEA_LEVEL, yMax);
             if (thinSeaY > surfaceY) {
                 const waterTop = Math.min(thinSeaY, yMax);
-                for (let y = surfaceY + 1; y <= waterTop; y++) {
+                const waterBottom = Math.max(surfaceY + 1, waterTop - SEED_WATER_COLUMN_MAX_DEPTH + 1);
+                for (let y = waterBottom; y <= waterTop; y++) {
                     if (isCaveCarve(seedNum, wx, y, wz, surfaceY)) {
                         continue;
                     }
@@ -1213,6 +1237,22 @@ async function runSeedTerrainColumns(
     }
 }
 
+/**
+ * Opening of `assets/map.json`-style files: 2-space indent, `blockTypes` pretty-printed, then `"blocks": {` (no newline before first entry).
+ */
+function writeHytopiaMapJsonOpening(stream: WriteStream, blockTypes: SeedMapBlockType[]): void {
+    stream.write("{\n");
+    stream.write('  "blockTypes": ');
+    const btLines = JSON.stringify(blockTypes, null, 2).split("\n");
+    stream.write(btLines[0]! + "\n");
+    for (let i = 1; i < btLines.length - 1; i++) {
+        stream.write("  " + btLines[i]! + "\n");
+    }
+    const lastBt = btLines[btLines.length - 1]!;
+    stream.write("  " + lastBt + ",\n");
+    stream.write('  "blocks": {');
+}
+
 class StreamingJsonBlocksWriter {
     private parts: string[] = [];
     private acc = 0;
@@ -1225,7 +1265,7 @@ class StreamingJsonBlocksWriter {
 
     append(wx: number, y: number, wz: number, id: number): void {
         const k = `${wx},${y},${wz}`;
-        const piece = (this.first ? "" : ",") + JSON.stringify(k) + ":" + id;
+        const piece = (this.first ? "\n    " : ",\n    ") + JSON.stringify(k) + ": " + id;
         this.first = false;
         this.parts.push(piece);
         this.acc += piece.length;
@@ -1259,19 +1299,24 @@ export type SeedGenProgress = {
 
 /**
  * Stream map JSON to disk (avoids one giant string for the `blocks` object).
+ * Format matches default Hytopia `assets/map.json`: 2-space indent, one `blocks` entry per line.
  * Yields occasionally so the process stays responsive.
  */
+export type WriteSeedMapJsonExtras = {
+    environmentFeatures?: SeedPlacedEnvironmentFeature[];
+};
+
 export async function writeSeedMapJsonToFile(
     filePath: string,
     blockTypes: SeedMapBlockType[],
     blocks: Record<string, number>,
     estBlockCount: number,
     hooks?: { onProgress?: (percent: number, phase: string) => void },
+    extras?: WriteSeedMapJsonExtras,
 ): Promise<void> {
+    const feats = extras?.environmentFeatures;
     const stream = createWriteStream(filePath, { encoding: "utf8" });
-    stream.write('{"blockTypes":');
-    stream.write(JSON.stringify(blockTypes));
-    stream.write(',"blocks":{');
+    writeHytopiaMapJsonOpening(stream, blockTypes);
 
     let first = true;
     let written = 0;
@@ -1279,13 +1324,13 @@ export async function writeSeedMapJsonToFile(
     const yieldEvery = Math.max(25_000, Math.floor(est / 80));
 
     for (const key in blocks) {
-        if (!first) {
-            stream.write(",");
+        const id = blocks[key];
+        if (id === undefined) {
+            continue;
         }
+        const line = (first ? "\n    " : ",\n    ") + JSON.stringify(key) + ": " + id;
         first = false;
-        stream.write(JSON.stringify(key));
-        stream.write(":");
-        stream.write(String(blocks[key]));
+        stream.write(line);
         written++;
 
         if (written % yieldEvery === 0) {
@@ -1295,9 +1340,29 @@ export async function writeSeedMapJsonToFile(
         }
     }
 
-    stream.write("}}");
+    stream.write("\n  }");
+    if (feats && feats.length > 0) {
+        stream.write(',\n  "environmentFeatures": ');
+        const body = JSON.stringify(feats, null, 2);
+        const lines = body.split("\n");
+        stream.write(lines[0]!);
+        for (let i = 1; i < lines.length; i++) {
+            stream.write("\n  " + lines[i]!);
+        }
+    }
+    stream.write("\n}\n");
     stream.end();
     await finished(stream);
+
+    if (feats && feats.length > 0) {
+        const sidecar = filePath.replace(/\.json$/i, ".environment-features.json");
+        try {
+            writeFileSync(sidecar, JSON.stringify({ version: 1, features: feats }, null, 2), "utf8");
+        }
+        catch {
+            /* ignore sidecar write errors (read-only dir, etc.) */
+        }
+    }
 }
 
 /**
@@ -1327,9 +1392,7 @@ export async function generateSeedTerrainMapStreamToFile(
     const sidecarPath = filePath.replace(/\.json$/i, ".optimized.json");
 
     try {
-        stream.write('{"blockTypes":');
-        stream.write(JSON.stringify(rt.blockTypes));
-        stream.write(',"blocks":{');
+        writeHytopiaMapJsonOpening(stream, rt.blockTypes);
 
         await runSeedTerrainColumns(
             rt,
@@ -1344,12 +1407,15 @@ export async function generateSeedTerrainMapStreamToFile(
             },
         );
 
-        await writer.flushAll();
-        progress?.onProgress?.(88, "Large map: procedural trees skipped…");
+        progress?.onProgress?.(100, "Terrain done — flushing streamed blocks to JSON…");
         await sleepYield();
 
-        progress?.onProgress?.(94, "Finalizing…");
-        stream.write("}}");
+        await writer.flushAll();
+        progress?.onProgress?.(100, "Large map: procedural trees skipped — closing map JSON…");
+        await sleepYield();
+
+        progress?.onProgress?.(100, "Finalizing map file…");
+        stream.write("\n  }\n}\n");
         stream.end();
         await finished(stream);
 

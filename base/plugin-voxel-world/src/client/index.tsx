@@ -8,19 +8,13 @@ import {
     VOXEL_WORLD_CHUNKS_DONE_MESSAGE,
     VOXEL_WORLD_BLOCK_UPDATES_MESSAGE,
     VOXEL_WORLD_CLEAR_CLIENT_CHUNKS_MESSAGE,
-    VOXEL_WORLD_SUBSCRIBE_CHUNKS_MESSAGE,
 } from "../shared/VoxelWorldState";
 import type { PluginState } from "@hytopia.com/neo-core/shared";
-import { CHUNK_SIZE, VoxelWorldStore } from "./game/resources/VoxelWorldStore";
+import { VoxelWorldStore } from "./game/resources/VoxelWorldStore";
 import type { BlockTypeInfo } from "./game/interfaces/VoxelWorldClientInterface";
 import { VoxelWorldClientInterfaceImpl } from "./game/interfaces/VoxelWorldClientInterfaceImpl";
 
 export type { VoxelWorldClientInterface };
-
-type RendererCamLike = {
-    isInitialized(): boolean;
-    getCamera(): { position: { x: number; z: number } };
-};
 
 type ConnectionLike = {
     room?: {
@@ -55,9 +49,7 @@ export default function PluginVoxelWorldClient(): ClientPlugin {
 
             const store = new VoxelWorldStore();
             const blockTypes = new Map<number, BlockTypeInfo>();
-            const voxelWorld = new VoxelWorldClientInterfaceImpl(store, blockTypes, () =>
-                Boolean(voxelWorldState.chunkStreamingEnabled),
-            );
+            const voxelWorld = new VoxelWorldClientInterfaceImpl(store, blockTypes);
 
             for (const [idStr, bt] of voxelWorldState.blockTypes) {
                 blockTypes.set(Number(idStr), {
@@ -73,15 +65,9 @@ export default function PluginVoxelWorldClient(): ClientPlugin {
             const connection = runtime.getInterface<ConnectionLike>("connection");
             const room = connection?.room;
             if (!room) {
-                logger.error("No room connection available for chunk streaming");
+                logger.error("No room connection available for voxel world");
                 return;
             }
-
-            /** Drained across macrotasks so the WebSocket can keep reading (avoids TCP backpressure wedging the server send loop). */
-            const chunkInbox: ChunkPayload[] = [];
-            let inboxDrainHandle: ReturnType<typeof setTimeout> | null = null;
-            let chunksDoneCountToLog: number | null = null;
-            const CHUNKS_PER_MACROTASK = 4;
 
             const applyChunkPayloadSync = (chunk: ChunkPayload) => {
                 if (!chunk || typeof chunk.x !== "number" || typeof chunk.z !== "number" || !Array.isArray(chunk.blocks)) {
@@ -96,49 +82,7 @@ export default function PluginVoxelWorldClient(): ClientPlugin {
                 );
             };
 
-            const tryLogChunksDone = () => {
-                if (chunksDoneCountToLog === null || chunkInbox.length > 0 || inboxDrainHandle !== null) {
-                    return;
-                }
-                logger.info(`Received ${chunksDoneCountToLog} chunks from server`);
-                chunksDoneCountToLog = null;
-            };
-
-            const scheduleInboxDrain = () => {
-                if (inboxDrainHandle !== null) {
-                    return;
-                }
-                inboxDrainHandle = setTimeout(() => {
-                    inboxDrainHandle = null;
-                    let k = 0;
-                    while (k < CHUNKS_PER_MACROTASK && chunkInbox.length > 0) {
-                        applyChunkPayloadSync(chunkInbox.shift()!);
-                        k++;
-                    }
-                    if (chunkInbox.length > 0) {
-                        scheduleInboxDrain();
-                    } else {
-                        tryLogChunksDone();
-                    }
-                }, 0);
-            };
-
-            const enqueueChunkPayloads = (items: ChunkPayload[]) => {
-                for (const c of items) {
-                    if (c && typeof c.x === "number" && typeof c.z === "number" && Array.isArray(c.blocks)) {
-                        chunkInbox.push(c);
-                    }
-                }
-                scheduleInboxDrain();
-            };
-
             room.onMessage(VOXEL_WORLD_CLEAR_CLIENT_CHUNKS_MESSAGE, () => {
-                chunkInbox.length = 0;
-                chunksDoneCountToLog = null;
-                if (inboxDrainHandle !== null) {
-                    clearTimeout(inboxDrainHandle);
-                    inboxDrainHandle = null;
-                }
                 store.clearAllChunks();
                 type AfterMap = { remeshAfterBlockTypesChanged(): void };
                 runtime.getInterface<AfterMap>("voxel-world-after-map-load")?.remeshAfterBlockTypesChanged();
@@ -146,7 +90,7 @@ export default function PluginVoxelWorldClient(): ClientPlugin {
             });
 
             room.onMessage(VOXEL_WORLD_CHUNK_MESSAGE, (payload: unknown) => {
-                enqueueChunkPayloads([payload as ChunkPayload]);
+                applyChunkPayloadSync(payload as ChunkPayload);
             });
 
             room.onMessage(VOXEL_WORLD_CHUNKS_BATCH_MESSAGE, (payload: unknown) => {
@@ -154,19 +98,18 @@ export default function PluginVoxelWorldClient(): ClientPlugin {
                 if (!Array.isArray(data?.chunks)) {
                     return;
                 }
-                enqueueChunkPayloads(data.chunks as ChunkPayload[]);
+                for (const c of data.chunks as ChunkPayload[]) {
+                    applyChunkPayloadSync(c);
+                }
             });
 
             room.onMessage(VOXEL_WORLD_CHUNKS_DONE_MESSAGE, (payload: unknown) => {
                 const data = payload as { count?: number };
                 const c = data?.count;
                 if (typeof c === "number") {
-                    chunksDoneCountToLog = c;
-                    tryLogChunksDone();
-                    // Do not call subscribe from here: server chunk count is often < (2R+1)² when columns are
-                    // empty or outside the procedural bounds, which caused an infinite resubscribe loop (~1 Hz),
-                    // massive jank, and apparent “reloads”. Streaming is driven by PRE_UPDATE subscribe only.
-                } else {
+                    logger.info(`Received ${c} chunks from server`);
+                }
+                else {
                     logger.info(`Received ${data?.count ?? "?"} chunks from server`);
                 }
             });
@@ -181,73 +124,6 @@ export default function PluginVoxelWorldClient(): ClientPlugin {
                         change.z,
                         change.blockId,
                     );
-                }
-            });
-
-            let subLastCx = Number.NaN;
-            let subLastCz = Number.NaN;
-            let subLastMs = 0;
-
-            const requestStreamingWindowAroundCamera = () => {
-                if (!voxelWorldState.chunkStreamingEnabled || !room.send) {
-                    return;
-                }
-                const rad =
-                    voxelWorldState.chunkStreamRadiusChunks > 0
-                        ? voxelWorldState.chunkStreamRadiusChunks
-                        : 28;
-                const renderer = runtime.getInterface<RendererCamLike>("renderer");
-                const pos = renderer?.isInitialized()
-                    ? renderer.getCamera().position
-                    : { x: 0, z: 0 };
-                const cx = Math.floor(pos.x / CHUNK_SIZE);
-                const cz = Math.floor(pos.z / CHUNK_SIZE);
-                subLastCx = cx;
-                subLastCz = cz;
-                subLastMs = performance.now();
-                room.send(VOXEL_WORLD_SUBSCRIBE_CHUNKS_MESSAGE, {
-                    centerChunkX: cx,
-                    centerChunkZ: cz,
-                    radius: rad,
-                });
-            };
-
-            runtime.addSystem("PRE_UPDATE", () => {
-                if (!voxelWorldState.chunkStreamingEnabled || !room.send) {
-                    return;
-                }
-                const renderer = runtime.getInterface<RendererCamLike>("renderer");
-                if (!renderer?.isInitialized()) {
-                    return;
-                }
-                const pos = renderer.getCamera().position;
-                const cx = Math.floor(pos.x / CHUNK_SIZE);
-                const cz = Math.floor(pos.z / CHUNK_SIZE);
-                const now = performance.now();
-                if (cx === subLastCx && cz === subLastCz && now - subLastMs < 400) {
-                    return;
-                }
-                requestStreamingWindowAroundCamera();
-            });
-
-            runtime.addSystem("POST_UPDATE", () => {
-                if (!voxelWorldState.chunkStreamingEnabled) {
-                    return;
-                }
-                const renderer = runtime.getInterface<RendererCamLike>("renderer");
-                if (!renderer?.isInitialized()) {
-                    return;
-                }
-                const pos = renderer.getCamera().position;
-                const pcx = Math.floor(pos.x / CHUNK_SIZE);
-                const pcz = Math.floor(pos.z / CHUNK_SIZE);
-                const sr = voxelWorldState.chunkStreamRadiusChunks;
-                const keepCheb = Math.max(8, sr > 0 ? sr - 6 : 18);
-                for (const { x, z } of voxelWorld.listLoadedChunksForStreaming()) {
-                    const d = Math.max(Math.abs(x - pcx), Math.abs(z - pcz));
-                    if (d > keepCheb) {
-                        voxelWorld.unloadChunkAt(x, z);
-                    }
                 }
             });
 

@@ -6,7 +6,11 @@ import type { VoxelWorldClientInterface } from "@hytopia.com/neo-plugin-voxel-wo
 import type { MovementState } from "../shared";
 import MovementUI from "./ui";
 import { setupCameraLook } from "./systems/cameraLook";
-import { createPlayerMovementSystem } from "./systems/playerMovement";
+import {
+    createPlayerMovementSystem,
+    localPlayerLogicalEyeRef,
+    type LocalTeleportRef,
+} from "./systems/playerMovement";
 import { createSendLocalPositionSystem } from "./systems/sendLocalPosition";
 import { MovementStateInterfaceImpl as MovementInterfaceImpl } from "./interfaces/MovementInterfaceImpl";
 
@@ -31,6 +35,20 @@ export default function PluginMovementClient(): ClientPlugin {
             const renderer = rendererInterface.getRenderer();
             const cameraLook = setupCameraLook(camera, renderer);
 
+            const teleportRef: LocalTeleportRef = { current: null };
+            runtime.addInterface("movement-teleport", {
+                teleportToFeet(feetX: number, feetY: number, feetZ: number, yawRad?: number) {
+                    teleportRef.current = { feetX, feetY, feetZ, yaw: yawRad };
+                },
+            });
+
+            runtime.addInterface("movement-local-eye", {
+                /** World-space eye used for physics/networking; do not mutate the returned vector. */
+                getLogicalEye() {
+                    return localPlayerLogicalEyeRef.current;
+                },
+            });
+
             // Input
             const keysPressed = new Set<string>();
             const joystickInput = { strafe: 0, forward: 0 };
@@ -43,15 +61,20 @@ export default function PluginMovementClient(): ClientPlugin {
             // Systems
             runtime.addSystem("PRE_UPDATE", cameraLook.update);
             runtime.addSystem("FIXED_UPDATE", createSendLocalPositionSystem(runtime));
-            runtime.addSystem("PRE_UPDATE", createPlayerMovementSystem(camera, keysPressed, joystickInput, voxelWorldInterface));
+            runtime.addSystem(
+                "PRE_UPDATE",
+                createPlayerMovementSystem(camera, keysPressed, joystickInput, voxelWorldInterface, teleportRef),
+            );
 
             // Interfaces
             const movementInterfaceImpl = new MovementInterfaceImpl(state as MovementState);
             runtime.addInterface("movement", movementInterfaceImpl);
 
-            logger.info("Movement initialized (click to capture pointer)");
+            logger.info("Movement initialized (click to capture pointer; V toggles third person)");
         },
     });
 }
 
 export type { MovementPlayerTransform, MovementInterface } from "./interfaces/MovementInterface";
+export { localPlayerLogicalEyeRef, localThirdPersonActiveRef } from "./systems/playerMovement";
+export { PLAYER_EYE_HEIGHT } from "./utils/voxelCollision";

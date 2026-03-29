@@ -10,6 +10,25 @@ export const SANDBOX_GENERATE_SEED_MAP_MESSAGE = "sandbox-world-select:generate-
 /** Server → client while building/writing a seed map (large worlds take minutes). */
 export const SANDBOX_SEED_GENERATION_PROGRESS_MESSAGE = "sandbox-world-select:seed-gen-progress";
 
+/** Server → client: GLTF placements from map sidecar (see `.environment-features.json`). */
+export const SANDBOX_ENVIRONMENT_FEATURES_MESSAGE = "sandbox-world-select:environment-features";
+
+/** One instanced environment model (matches seed `environmentFeatures` / sidecar). */
+export type SandboxEnvironmentFeature = {
+    kind: string;
+    modelUrl: string;
+    x: number;
+    y: number;
+    z: number;
+    yawDeg: number;
+    scale: number;
+    /** Present when this POI is a vendor (survival trade UI). */
+    traderId?: string;
+    /** food | gear | materials */
+    traderSpecialty?: string;
+    isTrader?: boolean;
+};
+
 export class SandboxWorldSelectState extends PluginState {
     @type("boolean") worldReady = false;
     @type(["string"]) availableMaps = new ArraySchema<string>();

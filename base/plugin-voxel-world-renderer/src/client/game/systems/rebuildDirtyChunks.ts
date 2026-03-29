@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { ClientRuntime } from "@hytopia.com/neo-core/client";
 import type { ThreeJSRendererInterface } from "@hytopia.com/neo-plugin-threejs-renderer/client";
+import type { Vector3 } from "three";
 import type { VoxelWorldClientInterface } from "@hytopia.com/neo-plugin-voxel-world/client";
 import type { BlockFaceUvs } from "../resources/TextureAtlas";
 import {
@@ -53,6 +54,9 @@ export function rebuildDirtyChunks(
     const threeJSRenderer = runtime.getInterface<ThreeJSRendererInterface>("renderer");
     if (!voxelWorld || !threeJSRenderer) return;
 
+    const movementEye = runtime.getInterface<{ getLogicalEye: () => Vector3 }>("movement-local-eye");
+    const eyeWorld = movementEye?.getLogicalEye() ?? threeJSRenderer.getCamera().position;
+
     const scene = threeJSRenderer.getScene();
 
     const dirtyChunks = voxelWorld.consumeDirtyChunkSections();
@@ -84,9 +88,8 @@ export function rebuildDirtyChunks(
         upsertDirtySections(chunksPendingMeshingSubmit, chunkIndex, sectionIndexes);
     }
 
-    const camera = threeJSRenderer.getCamera();
-    const playerChunkX = Math.floor(camera.position.x / CHUNK_SIZE);
-    const playerChunkZ = Math.floor(camera.position.z / CHUNK_SIZE);
+    const playerChunkX = Math.floor(eyeWorld.x / CHUNK_SIZE);
+    const playerChunkZ = Math.floor(eyeWorld.z / CHUNK_SIZE);
     const transparentBlockIds = getTransparentBlockIds(voxelWorld);
     const liquidBlockIds = getLiquidBlockIds(voxelWorld);
     updateMeshSectionVisibility(

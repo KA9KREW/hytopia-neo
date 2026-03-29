@@ -12,6 +12,7 @@ import PluginSimplePlayerRendererServer from "@hytopia.com/neo-plugin-simple-pla
 import PluginPlayerCosmeticsServer from "@hytopia.com/neo-plugin-player-cosmetics/server";
 import PluginQRCodeServer from "@hytopia.com/neo-plugin-qr-code/server";
 import PluginSandboxWorldSelectServer from "./server/sandboxWorldSelectServer.ts";
+import PluginSurvivalModeServer from "./server/survivalModeServer.ts";
 
 const port = process.env.PORT ? parseInt(process.env.PORT) : 8181;
 async function main() {
@@ -28,6 +29,7 @@ async function main() {
     core.addPlugin(PluginPlayerCosmeticsServer());
     core.addPlugin(PluginQRCodeServer());
     core.addPlugin(PluginSandboxWorldSelectServer());
+    core.addPlugin(PluginSurvivalModeServer());
 
     const runtime = await core.build();
     await runtime.start(port);

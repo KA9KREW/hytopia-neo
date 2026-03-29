@@ -11,6 +11,7 @@ import {
     SANDBOX_WORLD_SELECT_MESSAGE,
     SandboxWorldSelectState,
 } from "../shared/sandboxWorldSelectState.ts";
+import type { SurvivalModeState } from "../shared/survivalModeState.ts";
 import { SandboxWorldEditorSeedPreview } from "./SandboxWorldEditorSeedPreview.tsx";
 
 const BUILTIN_MAP_ID = "__builtin__";
@@ -34,11 +35,24 @@ function getWorldEditorDevUrl(): string {
 }
 
 type ConnectionLike = {
-    room: {
+    room?: {
         onStateChange(cb: () => void): (() => void) | undefined;
         onMessage?(type: string, cb: (payload: unknown) => void): (() => void) | undefined;
+        state?: {
+            plugins?: {
+                get(id: string): unknown;
+            };
+        };
     };
 };
+
+/** Survival key hints in the game menu only when the survival ruleset is active (creative block browser hidden). */
+function isSurvivalControlsContext(raw: unknown): boolean {
+    if (raw == null || typeof raw !== "object") {
+        return false;
+    }
+    return (raw as SurvivalModeState).hideCreativeInventory === true;
+}
 
 type CreateWorldTab = "seed" | "editor";
 
@@ -46,9 +60,9 @@ type WorldSizePreset = "small" | "medium" | "large" | "experimental" | "custom";
 
 /** Preset X width, Z depth, Y height (blocks). Server clamps to SANDBOX_MAX_SEED_WORLD_BLOCKS / SANDBOX_MAX_SEED_BLOCK_HEIGHT. */
 const WORLD_PRESETS: Record<Exclude<WorldSizePreset, "custom">, { label: string; width: number; height: number; depth: number }> = {
-    small: { label: "Small", width: 300, height: 300, depth: 300 },
-    medium: { label: "Medium", width: 500, height: 128, depth: 500 },
-    large: { label: "Large", width: 750, height: 128, depth: 750 },
+    small: { label: "Small", width: 300, height: 64, depth: 300 },
+    medium: { label: "Medium", width: 500, height: 64, depth: 500 },
+    large: { label: "Large", width: 750, height: 64, depth: 750 },
     experimental: { label: "Experimental (thin shell)", width: 1000, height: 16, depth: 1000 },
 };
 
@@ -65,8 +79,14 @@ function CreateWorldEditorModal(props: { open: boolean; onClose: () => void; run
     const [sizePreset, setSizePreset] = useState<WorldSizePreset>("medium");
     /** Used when sizePreset === "custom" — width (X), height (Y), depth (Z) in blocks. */
     const [worldXStr, setWorldXStr] = useState("500");
-    const [worldYStr, setWorldYStr] = useState("128");
+    const [worldYStr, setWorldYStr] = useState("64");
     const [worldZStr, setWorldZStr] = useState("500");
+    /** Optional POI pass: writes `environmentFeatures` into map JSON (empty manifest OK — uses placeholder GLTFs). */
+    const [envPoiEnabled, setEnvPoiEnabled] = useState(false);
+    const [envPoiCitiesStr, setEnvPoiCitiesStr] = useState("2");
+    const [envPoiTownsStr, setEnvPoiTownsStr] = useState("6");
+    const [envPoiFarmsStr, setEnvPoiFarmsStr] = useState("10");
+    const [envPoiSpacingStr, setEnvPoiSpacingStr] = useState("96");
     const [generating, setGenerating] = useState(false);
     const [seedGenProgress, setSeedGenProgress] = useState<{ percent: number; detail: string } | null>(null);
     const [copied, setCopied] = useState(false);
@@ -121,12 +141,15 @@ function CreateWorldEditorModal(props: { open: boolean; onClose: () => void; run
         const onKey = (e: KeyboardEvent) => {
             if (e.key === "Escape") {
                 e.preventDefault();
+                if (generating) {
+                    return;
+                }
                 onClose();
             }
         };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    }, [open, onClose]);
+    }, [open, onClose, generating]);
 
     const copyUrl = useCallback(async () => {
         try {
@@ -160,7 +183,35 @@ function CreateWorldEditorModal(props: { open: boolean; onClose: () => void; run
         return { worldWidth: w, worldHeight: h, worldDepth: d, valid };
     })();
 
-    const canGenerate = nameValid && resolvedSize.valid;
+    const resolvedEnvPoi = (() => {
+        if (!envPoiEnabled) {
+            return { valid: true as const, cities: 0, towns: 0, farms: 0, minSpacingBlocks: 96 };
+        }
+        const cities = Math.floor(Number(envPoiCitiesStr.trim()));
+        const towns = Math.floor(Number(envPoiTownsStr.trim()));
+        const farms = Math.floor(Number(envPoiFarmsStr.trim()));
+        const minSpacingBlocks = Math.floor(Number(envPoiSpacingStr.trim()));
+        if (
+            !Number.isFinite(cities) ||
+            !Number.isFinite(towns) ||
+            !Number.isFinite(farms) ||
+            !Number.isFinite(minSpacingBlocks)
+        ) {
+            return { valid: false as const, cities: 0, towns: 0, farms: 0, minSpacingBlocks: 0 };
+        }
+        const valid =
+            cities >= 0 &&
+            cities <= 50 &&
+            towns >= 0 &&
+            towns <= 50 &&
+            farms >= 0 &&
+            farms <= 50 &&
+            minSpacingBlocks >= 8 &&
+            minSpacingBlocks <= 512;
+        return { valid, cities, towns, farms, minSpacingBlocks };
+    })();
+
+    const canGenerate = nameValid && resolvedSize.valid && resolvedEnvPoi.valid;
 
     const onGenerateSeedMap = useCallback(() => {
         if (generating || !mapNameInput.trim()) {
@@ -199,8 +250,36 @@ function CreateWorldEditorModal(props: { open: boolean; onClose: () => void; run
             worldWidth,
             worldHeight,
             worldDepth,
+            ...(envPoiEnabled
+                ? {
+                      environmentFeatures: {
+                          enabled: true,
+                          cities: resolvedEnvPoi.cities,
+                          towns: resolvedEnvPoi.towns,
+                          farms: resolvedEnvPoi.farms,
+                          minSpacingBlocks: resolvedEnvPoi.minSpacingBlocks,
+                      },
+                  }
+                : {}),
         });
-    }, [generating, mapNameInput, runtime, sizePreset, worldXStr, worldYStr, worldZStr]);
+    }, [
+        envPoiCitiesStr,
+        envPoiEnabled,
+        envPoiFarmsStr,
+        envPoiSpacingStr,
+        envPoiTownsStr,
+        generating,
+        mapNameInput,
+        resolvedEnvPoi.cities,
+        resolvedEnvPoi.farms,
+        resolvedEnvPoi.minSpacingBlocks,
+        resolvedEnvPoi.towns,
+        runtime,
+        sizePreset,
+        worldXStr,
+        worldYStr,
+        worldZStr,
+    ]);
 
     if (!open) {
         return null;
@@ -208,7 +287,7 @@ function CreateWorldEditorModal(props: { open: boolean; onClose: () => void; run
 
     const panelStyle: CSSProperties = {
         width: "min(500px, 100%)",
-        maxHeight: "min(580px, 92vh)",
+        maxHeight: "min(680px, 92vh)",
         overflowY: "auto",
         padding: "22px 24px 24px",
         background: "rgba(0,0,0,0.92)",
@@ -252,6 +331,8 @@ function CreateWorldEditorModal(props: { open: boolean; onClose: () => void; run
 
     return (
         <div
+            role="presentation"
+            title={generating ? "Map generation in progress — use the panel to stay focused" : undefined}
             style={{
                 position: "fixed",
                 inset: 0,
@@ -260,13 +341,17 @@ function CreateWorldEditorModal(props: { open: boolean; onClose: () => void; run
                 alignItems: "center",
                 justifyContent: "center",
                 padding: 20,
-                background: "rgba(0,0,0,0.65)",
+                background: generating ? "rgba(0,0,0,0.78)" : "rgba(0,0,0,0.65)",
                 pointerEvents: "auto",
             }}
             onClick={e => {
-                if (e.target === e.currentTarget) {
-                    onClose();
+                if (e.target !== e.currentTarget) {
+                    return;
                 }
+                if (generating) {
+                    return;
+                }
+                onClose();
             }}
         >
             <div style={panelStyle} onClick={e => e.stopPropagation()}>
@@ -281,10 +366,28 @@ function CreateWorldEditorModal(props: { open: boolean; onClose: () => void; run
                     Create world
                 </h2>
                 <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
-                    <button type="button" style={tabBtn(tab === "seed")} onClick={() => setTab("seed")}>
+                    <button
+                        type="button"
+                        disabled={generating}
+                        style={{
+                            ...tabBtn(tab === "seed"),
+                            opacity: generating ? 0.45 : 1,
+                            cursor: generating ? "not-allowed" : "pointer",
+                        }}
+                        onClick={() => setTab("seed")}
+                    >
                         From seed (in game)
                     </button>
-                    <button type="button" style={tabBtn(tab === "editor")} onClick={() => setTab("editor")}>
+                    <button
+                        type="button"
+                        disabled={generating}
+                        style={{
+                            ...tabBtn(tab === "editor"),
+                            opacity: generating ? 0.45 : 1,
+                            cursor: generating ? "not-allowed" : "pointer",
+                        }}
+                        onClick={() => setTab("editor")}
+                    >
                         External editor
                     </button>
                 </div>
@@ -315,6 +418,7 @@ function CreateWorldEditorModal(props: { open: boolean; onClose: () => void; run
                                 placeholder="e.g. my-realm"
                                 style={inputStyle}
                                 autoComplete="off"
+                                disabled={generating}
                             />
                         </label>
                         {terrainSeed ? (
@@ -337,6 +441,7 @@ function CreateWorldEditorModal(props: { open: boolean; onClose: () => void; run
                                         <button
                                             key={key}
                                             type="button"
+                                            disabled={generating}
                                             onClick={() => {
                                                 setSizePreset(key);
                                                 setWorldXStr(String(p.width));
@@ -349,7 +454,8 @@ function CreateWorldEditorModal(props: { open: boolean; onClose: () => void; run
                                                 fontSize: 13,
                                                 fontWeight: "bold",
                                                 textAlign: "left",
-                                                cursor: "pointer",
+                                                cursor: generating ? "not-allowed" : "pointer",
+                                                opacity: generating ? 0.5 : 1,
                                                 border: "2px solid",
                                                 borderColor: active ? "#7ddbff" : "#555",
                                                 background: active ? "rgba(125,219,255,0.18)" : "rgba(255,255,255,0.06)",
@@ -365,12 +471,14 @@ function CreateWorldEditorModal(props: { open: boolean; onClose: () => void; run
                                 })}
                                 <button
                                     type="button"
+                                    disabled={generating}
                                     onClick={() => setSizePreset("custom")}
                                     style={{
                                         padding: "8px 12px",
                                         fontFamily: "inherit",
                                         fontSize: 12,
-                                        cursor: "pointer",
+                                        cursor: generating ? "not-allowed" : "pointer",
+                                        opacity: generating ? 0.5 : 1,
                                         border: "2px solid",
                                         borderColor: sizePreset === "custom" ? "#7ddbff" : "#555",
                                         background: sizePreset === "custom" ? "rgba(125,219,255,0.12)" : "rgba(255,255,255,0.04)",
@@ -406,10 +514,90 @@ function CreateWorldEditorModal(props: { open: boolean; onClose: () => void; run
                                                 placeholder="16+"
                                                 style={{ ...inputStyle, marginTop: 4 }}
                                                 autoComplete="off"
+                                                disabled={generating}
                                             />
                                         </label>
                                     ))}
                                 </div>
+                            ) : null}
+                        </div>
+                        <div
+                            style={{
+                                marginTop: 16,
+                                padding: "12px 12px 14px",
+                                background: "rgba(40,35,25,0.45)",
+                                border: "2px solid #554433",
+                            }}
+                        >
+                            <label
+                                style={{
+                                    display: "flex",
+                                    alignItems: "flex-start",
+                                    gap: 10,
+                                    cursor: generating ? "not-allowed" : "pointer",
+                                    fontSize: 12,
+                                    color: "#ccc",
+                                    lineHeight: 1.45,
+                                }}
+                            >
+                                <input
+                                    type="checkbox"
+                                    checked={envPoiEnabled}
+                                    disabled={generating}
+                                    onChange={e => setEnvPoiEnabled(e.target.checked)}
+                                    style={{ marginTop: 2, width: 16, height: 16, flexShrink: 0 }}
+                                />
+                                <span>
+                                    <strong style={{ color: "#e8c97a" }}>Environment POIs</strong> (Rust / DayZ-style): seed
+                                    random <strong style={{ color: "#fff" }}>cities</strong>,{" "}
+                                    <strong style={{ color: "#fff" }}>towns</strong>, and{" "}
+                                    <strong style={{ color: "#fff" }}>farms</strong> as{" "}
+                                    <code style={{ color: "#9cf" }}>environmentFeatures</code> in the saved map JSON.
+                                    Default manifest is{" "}
+                                    <code style={{ color: "#9cf" }}>assets/models/environment/manifest.json</code> (can
+                                    be empty — colored cube placeholders are used until you add GLTF paths). Override
+                                    with{" "}
+                                    <code style={{ color: "#9cf" }}>SANDBOX_WORLD_EDITOR_MODELS_MANIFEST</code>. Leave
+                                    unchecked to follow{" "}
+                                    <code style={{ color: "#9cf" }}>SANDBOX_SEED_ENVIRONMENT_FEATURES</code> only.
+                                </span>
+                            </label>
+                            {envPoiEnabled ? (
+                                <div
+                                    style={{
+                                        display: "grid",
+                                        gridTemplateColumns: "1fr 1fr",
+                                        gap: 8,
+                                        marginTop: 12,
+                                    }}
+                                >
+                                    {(
+                                        [
+                                            ["Cities", envPoiCitiesStr, setEnvPoiCitiesStr],
+                                            ["Towns", envPoiTownsStr, setEnvPoiTownsStr],
+                                            ["Farms", envPoiFarmsStr, setEnvPoiFarmsStr],
+                                            ["Min spacing (blocks)", envPoiSpacingStr, setEnvPoiSpacingStr],
+                                        ] as const
+                                    ).map(([label, value, setVal]) => (
+                                        <label key={label} style={{ fontSize: 10, color: "#888", display: "block" }}>
+                                            {label}
+                                            <input
+                                                type="text"
+                                                inputMode="numeric"
+                                                value={value}
+                                                onChange={e => setVal(e.target.value)}
+                                                style={{ ...inputStyle, marginTop: 4 }}
+                                                autoComplete="off"
+                                                disabled={generating}
+                                            />
+                                        </label>
+                                    ))}
+                                </div>
+                            ) : null}
+                            {envPoiEnabled && !resolvedEnvPoi.valid ? (
+                                <p style={{ margin: "10px 0 0", fontSize: 10, color: "#f88", lineHeight: 1.4 }}>
+                                    POI counts must be 0–50; spacing 8–512 blocks.
+                                </p>
                             ) : null}
                         </div>
                         <div style={btnRow}>
@@ -431,15 +619,20 @@ function CreateWorldEditorModal(props: { open: boolean; onClose: () => void; run
                             >
                                 {generating ? "Generating…" : "Generate & save map"}
                             </button>
-                            <button type="button" onClick={onClose} style={{
-                                padding: "10px 16px",
-                                fontFamily: "inherit",
-                                fontSize: 13,
-                                cursor: "pointer",
-                                color: "#e8e8e8",
-                                background: "rgba(255,255,255,0.06)",
-                                border: "2px solid #444",
-                            }}
+                            <button
+                                type="button"
+                                disabled={generating}
+                                onClick={onClose}
+                                style={{
+                                    padding: "10px 16px",
+                                    fontFamily: "inherit",
+                                    fontSize: 13,
+                                    cursor: generating ? "not-allowed" : "pointer",
+                                    opacity: generating ? 0.5 : 1,
+                                    color: "#e8e8e8",
+                                    background: "rgba(255,255,255,0.06)",
+                                    border: "2px solid #444",
+                                }}
                             >
                                 Back
                             </button>
@@ -462,7 +655,11 @@ function CreateWorldEditorModal(props: { open: boolean; onClose: () => void; run
                                 <p style={{ margin: "8px 0 0", fontSize: 10, color: "#888", lineHeight: 1.45 }}>
                                     {sizePreset === "experimental"
                                         ? "Experimental thin worlds only store the seed and bounds — creation should finish almost immediately; terrain is built on the server near players as they play."
-                                        : "Big worlds can take many minutes. The server is still working if this percentage moves. Do not close the game unless you want to cancel."}
+                                        : "Big worlds can take many minutes. The server is still working if this percentage moves. Do not close the game unless you want to cancel."}{" "}
+                                    <strong style={{ color: "#9bc" }}>
+                                        Do not click outside this panel or press Esc — the dialog stays locked until the server
+                                        finishes; your map is written to assets/maps/ on the server.
+                                    </strong>
                                 </p>
                             </div>
                         ) : null}
@@ -531,12 +728,14 @@ function CreateWorldEditorModal(props: { open: boolean; onClose: () => void; run
                             </button>
                             <button
                                 type="button"
+                                disabled={generating}
                                 onClick={onClose}
                                 style={{
                                     padding: "10px 16px",
                                     fontFamily: "inherit",
                                     fontSize: 13,
-                                    cursor: "pointer",
+                                    cursor: generating ? "not-allowed" : "pointer",
+                                    opacity: generating ? 0.5 : 1,
                                     color: "#e8e8e8",
                                     background: "rgba(255,255,255,0.06)",
                                     border: "2px solid #444",
@@ -937,16 +1136,122 @@ const menuBackdropStyle: CSSProperties = {
     cursor: "default",
 };
 
+const menuTabActiveStyle: CSSProperties = {
+    padding: "8px 14px",
+    fontFamily: "inherit",
+    fontSize: 12,
+    fontWeight: "bold",
+    cursor: "pointer",
+    color: "#101010",
+    background: "#dddd55",
+    border: "2px solid #888822",
+    boxShadow: "inset 1px 1px 0 #ffffaa",
+};
+
+const menuTabInactiveStyle: CSSProperties = {
+    padding: "8px 14px",
+    fontFamily: "inherit",
+    fontSize: 12,
+    cursor: "pointer",
+    color: "#bbb",
+    background: "#2a2a2a",
+    border: "2px solid #444",
+};
+
+function controlsRow(keyLabel: string, description: string) {
+    return (
+        <div
+            style={{
+                display: "grid",
+                gridTemplateColumns: "minmax(100px, 38%) 1fr",
+                gap: "6px 12px",
+                fontSize: 12,
+                marginBottom: 7,
+                alignItems: "start",
+            }}
+        >
+            <code style={{ color: "#8cc8ff", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{keyLabel}</code>
+            <span style={{ color: "#ccc", lineHeight: 1.45 }}>{description}</span>
+        </div>
+    );
+}
+
+function GameMenuControlsPanel(props: { survivalActive: boolean }) {
+    const { survivalActive } = props;
+    return (
+        <>
+            <p style={{ margin: "0 0 14px", fontSize: 11, color: "#888", lineHeight: 1.45 }}>
+                Quick reference for testers. These bindings are fixed in this build (no remapping UI yet).
+            </p>
+
+            <div style={{ fontSize: 13, color: "#ffff99", margin: "0 0 6px" }}>Menu</div>
+            {controlsRow("P", "Open / close game menu (save, load, exit to world select).")}
+            {controlsRow("Esc Esc", "Open menu when closed (double-tap quickly; first Esc often releases pointer lock).")}
+            {controlsRow("Esc", "Close menu when it is open.")}
+
+            <div style={{ borderTop: "1px solid #444", margin: "12px 0 10px" }} />
+            <div style={{ fontSize: 13, color: "#ffff99", margin: "0 0 6px" }}>Movement &amp; camera</div>
+            {controlsRow("W A S D", "Move.")}
+            {controlsRow("Mouse", "Look around (pointer lock on canvas).")}
+            {controlsRow("Space", "Jump. Double-tap Space toggles fly mode (not while swimming).")}
+            {controlsRow("W W", "Double-tap W, then hold W to sprint.")}
+            {controlsRow("V", "Toggle third person.")}
+
+            <div style={{ borderTop: "1px solid #444", margin: "12px 0 10px" }} />
+            <div style={{ fontSize: 13, color: "#ffff99", margin: "0 0 6px" }}>Hotbar &amp; creative</div>
+            {controlsRow("1 – 9", "Select hotbar slot.")}
+
+            {survivalActive ? (
+                <>
+                    <div style={{ borderTop: "1px solid #444", margin: "12px 0 10px" }} />
+                    <div style={{ fontSize: 13, color: "#ffff99", margin: "0 0 6px" }}>Survival</div>
+                    {controlsRow("LMB", "Melee attack.")}
+                    {controlsRow("R", "Fire bow (arrow must be in hotbar or stash; bow-type item selected).")}
+                    {controlsRow("I", "Open backpack / drag items; drop from pack to place item in the world.")}
+                    {controlsRow("E", "Search loot pile or pick up nearest ground item.")}
+                    {controlsRow(
+                        "T",
+                        "Trade with nearest vendor — pay Hyscrap (hyscrap item); limited stock per stand.",
+                    )}
+                    {controlsRow("F / G", "Eat selected food / drink selected water.")}
+                    {controlsRow("B", "Use bandage (stops bleeding).")}
+                </>
+            ) : null}
+
+            <p style={{ margin: "14px 0 0", fontSize: 10, color: "#666", lineHeight: 1.4 }}>
+                In creative, the block browser may use other keys depending on plugins; survival mode hides that browser
+                when configured.
+            </p>
+        </>
+    );
+}
+
+type GameMenuPanel = "main" | "controls";
+
 function GameMenuOverlay(props: { runtime: ClientRuntime; selectState: SandboxWorldSelectState }) {
     const { runtime, selectState } = props;
     const [open, setOpen] = useState(false);
+    const [panel, setPanel] = useState<GameMenuPanel>("main");
     const [toast, setToast] = useState<string | null>(null);
+    const [, menuStateBump] = useState(0);
     const openRef = useRef(false);
     openRef.current = open;
     const lastEscDownAtMs = useRef(0);
 
     const connection = runtime.getInterface<ConnectionLike>("connection");
     const room = connection?.room;
+    const survivalStateRaw = room?.state?.plugins?.get("sandbox-survival");
+    const survivalActive = isSurvivalControlsContext(survivalStateRaw);
+
+    useEffect(() => {
+        if (!room?.onStateChange) {
+            return;
+        }
+        const off = room.onStateChange(() => menuStateBump(n => n + 1));
+        return () => {
+            off?.();
+        };
+    }, [room]);
 
     useEffect(() => {
         if (!selectState.worldReady) {
@@ -969,6 +1274,7 @@ function GameMenuOverlay(props: { runtime: ClientRuntime; selectState: SandboxWo
                     const next = !o;
                     if (next) {
                         exitPointerLockIfActive();
+                        setPanel("main");
                     }
                     return next;
                 });
@@ -991,6 +1297,7 @@ function GameMenuOverlay(props: { runtime: ClientRuntime; selectState: SandboxWo
             if (now - lastEscDownAtMs.current <= GAME_MENU_DOUBLE_ESC_MS) {
                 e.preventDefault();
                 exitPointerLockIfActive();
+                setPanel("main");
                 setOpen(true);
                 lastEscDownAtMs.current = 0;
             }
@@ -1087,7 +1394,9 @@ function GameMenuOverlay(props: { runtime: ClientRuntime; selectState: SandboxWo
                 <div style={menuBackdropStyle}>
                     <div
                         style={{
-                            width: "min(400px, 100%)",
+                            width: "min(440px, 100%)",
+                            maxHeight: "min(92vh, 620px)",
+                            overflowY: "auto",
                             padding: "20px 22px 22px",
                             background: "rgba(0,0,0,0.88)",
                             border: "4px solid #2a2a2a",
@@ -1097,7 +1406,7 @@ function GameMenuOverlay(props: { runtime: ClientRuntime; selectState: SandboxWo
                     >
                         <h2
                             style={{
-                                margin: "0 0 8px",
+                                margin: "0 0 10px",
                                 fontSize: 18,
                                 color: "#ffff55",
                                 textShadow: "2px 2px 0 #3f3f00",
@@ -1105,65 +1414,104 @@ function GameMenuOverlay(props: { runtime: ClientRuntime; selectState: SandboxWo
                         >
                             GAME MENU
                         </h2>
-                        <p style={{ margin: "0 0 16px", fontSize: 12, color: "#aaa", lineHeight: 1.5 }}>
-                            Saves include your builds and player positions for this map. Files live under{" "}
-                            <code style={{ color: "#fff" }}>data/world-saves/</code>. Load replaces the live world with
-                            the last save for <code style={{ color: "#fff" }}>{mapDisplayName(selectState.currentMapId)}</code>.
-                        </p>
-                        <p style={{ margin: "0 0 16px", fontSize: 11, color: "#888", lineHeight: 1.45 }}>
-                            Hotkeys: <code style={{ color: "#ccc" }}>P</code> toggles this menu.{" "}
-                            <code style={{ color: "#ccc" }}>Esc</code> twice (quickly) also opens it; one{" "}
-                            <code style={{ color: "#ccc" }}>Esc</code> closes the menu when it is open.
-                        </p>
-                        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                        <div
+                            style={{
+                                display: "flex",
+                                gap: 8,
+                                marginBottom: 14,
+                                flexWrap: "wrap",
+                            }}
+                        >
                             <button
                                 type="button"
-                                onClick={() => runtime.sendMessage(SANDBOX_SAVE_NOW_MESSAGE, {})}
-                                style={menuPrimaryButtonStyle}
+                                onClick={() => setPanel("main")}
+                                style={
+                                    panel === "main"
+                                        ? { ...menuTabActiveStyle }
+                                        : { ...menuTabInactiveStyle }
+                                }
                             >
-                                Save now
+                                Save &amp; exit
                             </button>
                             <button
                                 type="button"
-                                onClick={() => {
-                                    if (
-                                        !window.confirm(
-                                            "Load the last save from disk? Unsaved changes since the last save will be lost.",
-                                        )
-                                    ) {
-                                        return;
-                                    }
-                                    runtime.sendMessage(SANDBOX_LOAD_SAVE_MESSAGE, {});
-                                }}
-                                style={menuSecondaryButtonStyle}
+                                onClick={() => setPanel("controls")}
+                                style={
+                                    panel === "controls"
+                                        ? { ...menuTabActiveStyle }
+                                        : { ...menuTabInactiveStyle }
+                                }
                             >
-                                Load save
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    if (
-                                        !window.confirm(
-                                            "Save and return to world select? You can pick this map again to keep playing.",
-                                        )
-                                    ) {
-                                        return;
-                                    }
-                                    runtime.sendMessage(SANDBOX_EXIT_TO_MENU_MESSAGE, {});
-                                    setOpen(false);
-                                }}
-                                style={menuSecondaryButtonStyle}
-                            >
-                                Exit to world select
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setOpen(false)}
-                                style={{ ...menuSecondaryButtonStyle, marginTop: 6 }}
-                            >
-                                Resume (Esc or P)
+                                Controls
                             </button>
                         </div>
+
+                        {panel === "main" ? (
+                            <>
+                                <p style={{ margin: "0 0 16px", fontSize: 12, color: "#aaa", lineHeight: 1.5 }}>
+                                    Saves include your builds and player positions for this map. Files live under{" "}
+                                    <code style={{ color: "#fff" }}>data/world-saves/</code>. Load replaces the live world
+                                    with the last save for{" "}
+                                    <code style={{ color: "#fff" }}>{mapDisplayName(selectState.currentMapId)}</code>.
+                                </p>
+                                <p style={{ margin: "0 0 16px", fontSize: 11, color: "#888", lineHeight: 1.45 }}>
+                                    Hotkeys: <code style={{ color: "#ccc" }}>P</code> toggles this menu.{" "}
+                                    <code style={{ color: "#ccc" }}>Esc</code> twice (quickly) also opens it; one{" "}
+                                    <code style={{ color: "#ccc" }}>Esc</code> closes the menu when it is open.
+                                </p>
+                                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                                    <button
+                                        type="button"
+                                        onClick={() => runtime.sendMessage(SANDBOX_SAVE_NOW_MESSAGE, {})}
+                                        style={menuPrimaryButtonStyle}
+                                    >
+                                        Save now
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            if (
+                                                !window.confirm(
+                                                    "Load the last save from disk? Unsaved changes since the last save will be lost.",
+                                                )
+                                            ) {
+                                                return;
+                                            }
+                                            runtime.sendMessage(SANDBOX_LOAD_SAVE_MESSAGE, {});
+                                        }}
+                                        style={menuSecondaryButtonStyle}
+                                    >
+                                        Load save
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            if (
+                                                !window.confirm(
+                                                    "Save and return to world select? You can pick this map again to keep playing.",
+                                                )
+                                            ) {
+                                                return;
+                                            }
+                                            runtime.sendMessage(SANDBOX_EXIT_TO_MENU_MESSAGE, {});
+                                            setOpen(false);
+                                        }}
+                                        style={menuSecondaryButtonStyle}
+                                    >
+                                        Exit to world select
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setOpen(false)}
+                                        style={{ ...menuSecondaryButtonStyle, marginTop: 6 }}
+                                    >
+                                        Resume (Esc or P)
+                                    </button>
+                                </div>
+                            </>
+                        ) : (
+                            <GameMenuControlsPanel survivalActive={survivalActive} />
+                        )}
                     </div>
                 </div>
             ) : null}

@@ -29,9 +29,7 @@
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "@hytopia.com/neo-core": "workspace:*",
-    "stream-chain": "^3.6.0",
-    "stream-json": "^2.0.0"
+    "@hytopia.com/neo-core": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^25.5.0",

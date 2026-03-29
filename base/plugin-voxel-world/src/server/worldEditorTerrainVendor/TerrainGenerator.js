@@ -161,6 +161,16 @@ export async function generateHytopiaWorld(
         }
     }
 
+    const ridgeStrength = settings.ridgeStrength ?? 0;
+    if (ridgeStrength > 0 && !settings.isCompletelyFlat) {
+        for (let i = 0; i < heightMap.length; i++) {
+            const t = hillNoise[i];
+            const ridge = 1.0 - Math.abs(t - 0.5) * 2.0;
+            const bump = ridge * ridgeStrength * (1.0 - flatFactor);
+            heightMap[i] = Math.min(1, Math.max(0, heightMap[i] + bump));
+        }
+    }
+
     // Smooth
     await report("Smoothing heightmap...", 10);
     const smoothedHeightMap = new Float32Array(width * length);
@@ -368,6 +378,7 @@ export async function generateHytopiaWorld(
     const terrainData = asTerrainDataProxy(blockStore);
     let blocksCount = 0;
     const hollowWorld = settings.hollowWorld === true;
+    const bedrockLayers = Math.min(maxHeight - 3, Math.max(2, settings.bedrockLayerCount ?? 4));
 
     for (let z = 0; z < length; z++) {
         for (let x = 0; x < width; x++) {
@@ -406,17 +417,18 @@ export async function generateHytopiaWorld(
                     blocksCount++;
                         }
                     } else {
-                // Normal: bedrock at y=0,1 + full terrain
+                // Normal: bedrock stack + full terrain
                 const bedrockId = blockTypes.deepslate || blockTypes["lava-stone"] || blockTypes.stone;
-                terrainData[`${worldX},0,${worldZ}`] = bedrockId;
-                terrainData[`${worldX},1,${worldZ}`] = bedrockId;
-                blocksCount += 2;
+                for (let by = 0; by < bedrockLayers; by++) {
+                    terrainData[`${worldX},${by},${worldZ}`] = bedrockId;
+                    blocksCount++;
+                }
 
                 const mantleFactor = settings.mantleThicknessFactor || 1.0;
                 const surfaceDepth = Math.max(1, Math.round(3 * mantleFactor));
                 const stoneStartY = surfaceHeight - surfaceDepth;
 
-                for (let y = 2; y < maxHeight; y++) {
+                for (let y = bedrockLayers; y < maxHeight; y++) {
                     const di = z * width * maxHeight + y * width + x;
                     if (densityField[di] < 0) continue;
 
@@ -449,6 +461,10 @@ export async function generateHytopiaWorld(
     const waterMap = {};
     const surfaceHeightMap = {};
     const waterBedHeightMap = {};
+    /** Per-column water surface Y after basin flattening (for ice, etc.). */
+    const columnWaterSurfaceY = {};
+    /** Max vertical span of water in one column — keeps a flat sheet, not a deep pillar. */
+    const MAX_WATER_COLUMN_DEPTH = 6;
 
     for (let z = 0; z < length; z++) {
         if (z !== 0 && z % 32 === 0) await tick();
@@ -523,7 +539,7 @@ export async function generateHytopiaWorld(
         Object.assign(waterMap, newW);
     }
 
-    // Place water blocks + beaches
+    // Lake / ocean columns: bed + sand only; clear column up to seaLevel for later flat fill (no water yet).
     for (let z = 0; z < length; z++) {
         if (z !== 0 && z % 32 === 0) await tick();
         for (let x = 0; x < width; x++) {
@@ -544,11 +560,9 @@ export async function generateHytopiaWorld(
                 waterBedHeightMap[k] = bed;
 
                 for (let y = bed + 1; y <= seaLevel; y++) {
-                    terrainData[`${wX},${y},${wZ}`] = blockTypes["water-still"];
-                    blocksCount++;
+                    delete terrainData[`${wX},${y},${wZ}`];
                 }
 
-                // Bottom material
                 const depth = seaLevel - bed;
                 terrainData[`${wX},${bed},${wZ}`] = depth > 3
                     ? (blockTypes["sand-wet"] || blockTypes.sand)
@@ -590,7 +604,7 @@ export async function generateHytopiaWorld(
         }
     }
 
-    // Rivers: water finds its level — fill to seaLevel (flat surface)
+    // Rivers: carve channel + mark water (actual water placed in unified pass below).
     for (let z = 0; z < length; z++) {
         if (z !== 0 && z % 32 === 0) await tick();
         for (let x = 0; x < width; x++) {
@@ -606,8 +620,7 @@ export async function generateHytopiaWorld(
                     if (bed < h) {
                         for (let y = bed + 1; y <= h; y++) delete terrainData[`${wX},${y},${wZ}`];
                         for (let y = bed + 1; y <= seaLevel; y++) {
-                            terrainData[`${wX},${y},${wZ}`] = blockTypes["water-still"];
-                            blocksCount++;
+                            delete terrainData[`${wX},${y},${wZ}`];
                         }
                         terrainData[`${wX},${bed},${wZ}`] = blockTypes.sand;
                         waterMap[k] = true;
@@ -621,6 +634,91 @@ export async function generateHytopiaWorld(
                             }
                     }
                 }
+            }
+        }
+    }
+
+    // One flat surface Y per connected water body: oceans (touch map edge) use seaLevel;
+    // inland basins use min(seaLevel, lowest adjacent dry land surface) so water doesn’t “stack” past the rim.
+    function computeBasinWaterSurfaceYMap() {
+        const topMap = {};
+        const visited = new Set();
+        const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
+        for (let z = 0; z < length; z++) {
+            for (let x = 0; x < width; x++) {
+                const wX = startX + x, wZ = startZ + z;
+                const k = `${wX},${wZ}`;
+                if (!waterMap[k] || visited.has(k)) continue;
+
+                const q = [[x, z]];
+                const cells = [];
+                visited.add(k);
+                let qi = 0;
+                while (qi < q.length) {
+                    const [cx, cz] = q[qi++];
+                    cells.push([cx, cz]);
+                    for (const [dx, dz] of dirs) {
+                        const nx = cx + dx, nz = cz + dz;
+                        if (nx < 0 || nx >= width || nz < 0 || nz >= length) continue;
+                        const nk = `${startX + nx},${startZ + nz}`;
+                        if (!waterMap[nk] || visited.has(nk)) continue;
+                        visited.add(nk);
+                        q.push([nx, nz]);
+                    }
+                }
+
+                let touchesBorder = false;
+                let rimMin = Infinity;
+                for (const [cx, cz] of cells) {
+                    if (cx <= 0 || cz <= 0 || cx >= width - 1 || cz >= length - 1) {
+                        touchesBorder = true;
+                    }
+                    for (const [dx, dz] of dirs) {
+                        const nx = cx + dx, nz = cz + dz;
+                        if (nx < 0 || nx >= width || nz < 0 || nz >= length) continue;
+                        const nk = `${startX + nx},${startZ + nz}`;
+                        if (waterMap[nk]) continue;
+                        const nsh = surfaceHeightMap[nk];
+                        if (nsh !== undefined) {
+                            rimMin = Math.min(rimMin, nsh);
+                        }
+                    }
+                }
+
+                const lvl = touchesBorder || rimMin === Infinity
+                    ? seaLevel
+                    : Math.min(seaLevel, rimMin);
+
+                for (const [cx, cz] of cells) {
+                    topMap[`${startX + cx},${startZ + cz}`] = lvl;
+                }
+            }
+        }
+        return topMap;
+    }
+
+    const waterSurfaceYMap = computeBasinWaterSurfaceYMap();
+    const waterId = blockTypes["water-still"];
+
+    for (let z = 0; z < length; z++) {
+        if (z !== 0 && z % 32 === 0) await tick();
+        for (let x = 0; x < width; x++) {
+            const wX = startX + x, wZ = startZ + z;
+            const k = `${wX},${wZ}`;
+            if (!waterMap[k]) continue;
+            const bed = waterBedHeightMap[k];
+            if (bed === undefined) continue;
+
+            const top = waterSurfaceYMap[k] ?? seaLevel;
+            if (top <= bed) continue;
+
+            const bottom = Math.max(bed + 1, top - MAX_WATER_COLUMN_DEPTH + 1);
+            columnWaterSurfaceY[k] = top;
+
+            for (let y = bottom; y <= top; y++) {
+                terrainData[`${wX},${y},${wZ}`] = waterId;
+                blocksCount++;
             }
         }
     }
@@ -639,8 +737,18 @@ export async function generateHytopiaWorld(
     await tick();
 
     const caveFac = settings.caveDensityFactor ?? 1.0;
-    const caveThresh = hollowWorld ? 0.38 : (0.68 - (caveFac - 0.5) * 0.25);
-    const caveThreshL = hollowWorld ? 0.30 : Math.min(0.55, caveThresh - 0.05);
+    const caveThresh = hollowWorld ? 0.38 : (0.82 - (caveFac - 0.5) * 0.22);
+    const caveThreshL = hollowWorld ? 0.30 : Math.min(0.64, caveThresh - 0.08);
+
+    const caveStyle = settings.caveStyle || "regional";
+    let caveRegionNoise = null;
+    if (!hollowWorld && caveStyle !== "legacy") {
+        caveRegionNoise = generatePerlinNoise3D(width, maxHeight, length, {
+            octaveCount: 1, scale: 0.014, persistence: 0.5, amplitude: 1.0, seed: seedNum + 31,
+        });
+        await tick();
+    }
+    const caveWormStyle = !hollowWorld && caveStyle === "worm";
 
     // Hollow worlds: add mega-cave noise for large caverns
     let megaCaveNoise = null;
@@ -662,12 +770,27 @@ export async function generateHytopiaWorld(
         return block && stoneIds.has(block);
     }
 
+    /** Vein growth: replace stone/deepslate mix, or re-touch the same ore type (larger blobs). */
+    function canHostOreVeinNeighbor(block, veinOreId) {
+        if (!block) return false;
+        if (stoneIds.has(block)) return true;
+        return block === veinOreId;
+    }
+
+    const crustDepth = settings.subsurfaceCrustDepth ?? 12;
+    const carveFloorY = hollowWorld ? -1 : bedrockLayers - 1;
+
     for (let z = 0; z < length; z++) {
         for (let x = 0; x < width; x++) {
             const wX = startX + x, wZ = startZ + z;
             const sh = surfaceHeightMap[`${wX},${wZ}`] || 0;
 
-            for (let y = Math.min(sh - 2, maxHeight - 3); y > (hollowWorld ? -1 : 1); y--) {
+            let yStart = Math.min(sh - crustDepth, maxHeight - 3);
+            if (!hollowWorld) {
+                yStart = Math.max(yStart, bedrockLayers);
+            }
+
+            for (let y = yStart; y > carveFloorY; y--) {
                 const bk = `${wX},${y},${wZ}`;
                 const block = terrainData[bk];
                 if (!block) continue;
@@ -679,6 +802,12 @@ export async function generateHytopiaWorld(
                 let carve = (sv > caveThreshL && lv > caveThresh - 0.15) || sv > caveThresh || lv > caveThresh - 0.02;
                 if (hollowWorld && megaCaveNoise && (megaCaveNoise[ni] > 0.35 || carve)) {
                     carve = true;
+                }
+                if (carve && caveRegionNoise && caveRegionNoise[ni] <= 0.38) {
+                    carve = false;
+                }
+                if (carve && caveWormStyle && Math.abs(sv - lv) <= 0.07) {
+                    carve = false;
                 }
                 if (carve) {
                     delete terrainData[bk];
@@ -724,8 +853,15 @@ export async function generateHytopiaWorld(
             };
         }
 
+        function resolveOreId(name) {
+            return (
+                blockTypes[name]
+                || blockTypes[`${name}-ore`]
+                || blockTypes[`deepslate-${name}`]
+            );
+        }
         for (const cfg of oreConfigs) {
-            const oreIdNormal = blockTypes[cfg.normal];
+            const oreIdNormal = blockTypes[cfg.normal] || resolveOreId(cfg.name);
             const oreIdDeep = blockTypes[cfg.deep] || oreIdNormal;
             if (!oreIdNormal) continue;
 
@@ -774,7 +910,7 @@ export async function generateHytopiaWorld(
                             const key = `${x},${y},${z}`;
                             if (placed.has(key)) continue;
                             const b = terrainData[key];
-                            if (!isStone(b)) continue;
+                            if (!canHostOreVeinNeighbor(b, oreId)) continue;
 
                             placed.add(key);
                             terrainData[key] = oreId;
@@ -791,8 +927,9 @@ export async function generateHytopiaWorld(
     const lavaId = blockTypes.lava;
     if (lavaId && !hollowWorld) {
         const CHUNK = 16;
-        const lavaAttempts = Math.max(2, Math.floor((width * length) / (CHUNK * CHUNK * 4)));
+        const lavaAttempts = Math.max(12, Math.floor((width * length) / (CHUNK * CHUNK * 2)));
         let la = 0;
+        const lavaYSpan = Math.max(12, Math.floor(maxHeight * 0.32) - bedrockLayers - 2);
         for (let a = 0; a < lavaAttempts; a++) {
             la++;
             const prng = (() => {
@@ -801,16 +938,16 @@ export async function generateHytopiaWorld(
             })();
             const wX = startX + Math.floor(prng() * width);
             const wZ = startZ + Math.floor(prng() * length);
-            const wY = 4 + Math.floor(prng() * 11);
+            const wY = bedrockLayers + 2 + Math.floor(prng() * lavaYSpan);
             const centerKey = `${wX},${wY},${wZ}`;
             if (!isStone(terrainData[centerKey])) continue;
             terrainData[centerKey] = lavaId;
-            for (let i = 0; i < 8; i++) {
+            for (let i = 0; i < 14; i++) {
                 const dx = Math.floor(prng() * 3) - 1;
                 const dy = Math.floor(prng() * 3) - 1;
                 const dz = Math.floor(prng() * 3) - 1;
                 const nx = wX + dx, ny = wY + dy, nz = wZ + dz;
-                if (ny < 2 || ny >= maxHeight - 1) continue;
+                if (ny < bedrockLayers + 1 || ny >= maxHeight - 1) continue;
                 const key = `${nx},${ny},${nz}`;
                 if (isStone(terrainData[key])) terrainData[key] = lavaId;
             }
@@ -1103,6 +1240,11 @@ export async function generateHytopiaWorld(
             const swampSurf = terrainData[`${wX},${sh},${wZ}`];
             if (leafIds.has(swampSurf) || logIds.has(swampSurf)) continue;
 
+            const stemId = blockTypes["mushroom-stem"] || blockTypes["oak-log"];
+            const capBrown = blockTypes["brown-mushroom-block"];
+            const capRed = blockTypes["red-mushroom-block"];
+            if (!stemId || (!capBrown && !capRed)) continue;
+
             // Small mushroom
             const mh = 3 + Math.floor(rng() * 2);
             let canPlace = true;
@@ -1111,14 +1253,14 @@ export async function generateHytopiaWorld(
             if (!canPlace) continue;
 
             for (let ty = 1; ty <= mh; ty++) {
-                terrainData[`${wX},${sh + ty},${wZ}`] = blockTypes["mushroom-stem"] || blockTypes["oak-log"] || blockTypes.stone;
+                terrainData[`${wX},${sh + ty},${wZ}`] = stemId;
                 blocksCount++;
             }
-            const cap = rng() < 0.5 ? blockTypes["brown-mushroom-block"] : blockTypes["red-mushroom-block"];
+            const cap = rng() < 0.5 ? capBrown || capRed : capRed || capBrown;
             for (let dx = -1; dx <= 1; dx++)
                         for (let dz = -1; dz <= 1; dz++) {
                     const lk = `${wX + dx},${sh + mh + 1},${wZ + dz}`;
-                    if (!terrainData[lk]) { terrainData[lk] = cap || blockTypes["oak-leaves"]; blocksCount++; }
+                    if (!terrainData[lk] && cap) { terrainData[lk] = cap; blocksCount++; }
                 }
         }
     }
@@ -1131,7 +1273,8 @@ export async function generateHytopiaWorld(
             if (!biome.startsWith("snowy_")) continue;
             const k = `${wX},${wZ}`;
             if (!waterMap[k]) continue;
-            const iceKey = `${wX},${seaLevel},${wZ}`;
+            const wy = columnWaterSurfaceY[k] ?? seaLevel;
+            const iceKey = `${wX},${wy},${wZ}`;
             if (terrainData[iceKey] === blockTypes["water-still"]) {
                 terrainData[iceKey] = blockTypes.ice || blockTypes.snow;
             }
@@ -1150,10 +1293,15 @@ export async function generateHytopiaWorld(
             if (cur === undefined || py < cur) colMinY.set(k, py);
         }
     }
+    const crustDeepslate = Math.max(2, Math.min(8, settings.crustDeepslateDepth ?? 4));
     for (const [k, minY] of colMinY) {
         const [px, pz] = k.split(",").map(Number);
-        terrainData[`${px},${minY},${pz}`] = deepslateId;
-        if (minY > 0) terrainData[`${px},${minY - 1},${pz}`] = deepslateId;
+        for (let dy = 0; dy < crustDeepslate; dy++) {
+            const yy = minY - dy;
+            if (yy >= 0) {
+                terrainData[`${px},${yy},${pz}`] = deepslateId;
+            }
+        }
     }
 
     await report(`World generation complete. Created ${blocksCount} blocks.`, 100);
@@ -1251,6 +1399,16 @@ export function computePreviewData(settings, seedNum) {
             const normalized = Math.max(0, Math.min(1, carved));
             const lifted = Math.min(1, normalized + landBias);
             heightMap[i] = Math.pow(lifted, elevExp) * (1.0 - flatFactor) + 0.4 * flatFactor;
+        }
+    }
+
+    const ridgeStrengthPrev = settings.ridgeStrength ?? 0;
+    if (ridgeStrengthPrev > 0 && !settings.isCompletelyFlat) {
+        for (let i = 0; i < heightMap.length; i++) {
+            const t = hillNoise[i];
+            const ridge = 1.0 - Math.abs(t - 0.5) * 2.0;
+            const bump = ridge * ridgeStrengthPrev * (1.0 - flatFactor);
+            heightMap[i] = Math.min(1, Math.max(0, heightMap[i] + bump));
         }
     }
 
@@ -1373,7 +1531,60 @@ export function computePreviewData(settings, seedNum) {
         }
     }
 
-    return { blockY, biomeMap, seaLevel, width, length };
+    const PREVIEW_3D_VOXEL_BUDGET = 2600000;
+    let previewMatchesWorldSurface = false;
+    if (width * length * maxHeight <= PREVIEW_3D_VOXEL_BUDGET) {
+        const continentalnessNoise = generatePerlinNoise3D(width, maxHeight, length, {
+            octaveCount: 2, scale: (settings.scale || 0.05) * 0.5,
+            persistence: 0.7, amplitude: 1.0, seed: seedNum,
+        });
+        const flatF = settings.flatnessFactor || 0;
+        const isFlat = settings.isCompletelyFlat === true;
+        for (let z = 0; z < length; z++) {
+            for (let x = 0; x < width; x++) {
+                const bIdx = z * width + x;
+                const rawH = finalHeightMap[bIdx];
+                const biome = biomeMap[bIdx];
+                let surfaceHeight = 0;
+                for (let y = maxHeight - 1; y > 0; y--) {
+                    const idx = z * width * maxHeight + y * width + x;
+                    const ai = z * width * maxHeight + (y + 1) * width + x;
+                    let density;
+                    let densityAbove;
+                    if (isFlat) {
+                        const flatH = Math.round(16 + rawH * 32);
+                        density = y < flatH ? 10.0 : -10.0;
+                        densityAbove = y === maxHeight - 1 ? -10.0 : (y + 1 < flatH ? 10.0 : -10.0);
+                    } else {
+                        const targetSurface = baseY + rawH * heightRange;
+                        density = targetSurface - y;
+                        if (biome === "desert") density += 0.5;
+                        else if (biome === "forest" || biome === "jungle") density -= 0.5;
+                        density += continentalnessNoise[idx] * 2.5 * (1.0 - flatF);
+                        if (y <= 1) density = 10.0;
+                        if (y === maxHeight - 1) {
+                            densityAbove = -10.0;
+                        } else {
+                            const y2 = y + 1;
+                            densityAbove = targetSurface - y2;
+                            if (biome === "desert") densityAbove += 0.5;
+                            else if (biome === "forest" || biome === "jungle") densityAbove -= 0.5;
+                            densityAbove += continentalnessNoise[ai] * 2.5 * (1.0 - flatF);
+                            if (y2 <= 1) densityAbove = 10.0;
+                        }
+                    }
+                    if (density >= 0 && densityAbove < 0) {
+                        surfaceHeight = y;
+                        break;
+                    }
+                }
+                blockY[bIdx] = surfaceHeight;
+            }
+        }
+        previewMatchesWorldSurface = true;
+    }
+
+    return { blockY, biomeMap, seaLevel, width, length, previewMatchesWorldSurface };
 }
 
 export default { generateHytopiaWorld };

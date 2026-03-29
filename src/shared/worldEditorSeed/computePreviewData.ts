@@ -1,9 +1,12 @@
 /**
  * Port of `TerrainGenerator.js` `computePreviewData` (HYTOPIA World Editor).
- * Must match `base/plugin-voxel-world/.../worldEditorTerrainVendor/TerrainGenerator.js`.
+ * Heightmap + biomes match the server; optional 3D density pass matches surface placement.
  */
-import { generatePerlinNoise } from "./perlinNoise.ts";
+import { generatePerlinNoise, generatePerlinNoise3D } from "./perlinNoise.ts";
 import type { DerivedTerrainSettings } from "./seedDerivation.ts";
+
+/** Skip 3D continental pass above this (width × length × maxHeight) to keep preview responsive. */
+export const PREVIEW_3D_VOXEL_BUDGET = 2_600_000;
 
 export type PreviewData = {
     blockY: Int32Array;
@@ -11,6 +14,8 @@ export type PreviewData = {
     seaLevel: number;
     width: number;
     length: number;
+    /** True when blockY used the same 3D density isosurface as full `generateHytopiaWorld`. */
+    previewMatchesWorldSurface: boolean;
 };
 
 export function computePreviewData(settings: DerivedTerrainSettings, seedNum: number): PreviewData {
@@ -79,6 +84,16 @@ export function computePreviewData(settings: DerivedTerrainSettings, seedNum: nu
             const normalized = Math.max(0, Math.min(1, carved));
             const lifted = Math.min(1, normalized + landBias);
             heightMap[i] = lifted ** elevExp * (1.0 - flatFactor) + 0.4 * flatFactor;
+        }
+    }
+
+    const ridgeStrength = settings.ridgeStrength ?? 0;
+    if (ridgeStrength > 0 && !settings.isCompletelyFlat) {
+        for (let i = 0; i < heightMap.length; i++) {
+            const t = hillNoise[i]!;
+            const ridge = 1.0 - Math.abs(t - 0.5) * 2.0;
+            const bump = ridge * ridgeStrength * (1.0 - flatFactor);
+            heightMap[i] = Math.min(1, Math.max(0, heightMap[i]! + bump));
         }
     }
 
@@ -239,5 +254,75 @@ export function computePreviewData(settings: DerivedTerrainSettings, seedNum: nu
         }
     }
 
-    return { blockY, biomeMap, seaLevel, width, length };
+    let previewMatchesWorldSurface = false;
+    const voxelBudget = width * length * maxHeight;
+    if (voxelBudget <= PREVIEW_3D_VOXEL_BUDGET) {
+        const continentalnessNoise = generatePerlinNoise3D(width, maxHeight, length, {
+            octaveCount: 2,
+            scale: (settings.scale || 0.05) * 0.5,
+            persistence: 0.7,
+            amplitude: 1.0,
+            seed: seedNum,
+        });
+        const baseY = Math.max(4, seaLevel - 20);
+        const heightRange = Math.min(maxHeight - 12, 48) * (settings.roughness || 1.0);
+        const isFlat = settings.isCompletelyFlat === true;
+        const flatF = settings.flatnessFactor || 0;
+
+        for (let z = 0; z < length; z++) {
+            for (let x = 0; x < width; x++) {
+                const bIdx = z * width + x;
+                const rawH = finalHeightMap[bIdx]!;
+                const biome = biomeMap[bIdx]!;
+                let surfaceHeight = 0;
+                for (let y = maxHeight - 1; y > 0; y--) {
+                    const idx = z * width * maxHeight + y * width + x;
+                    const ai = z * width * maxHeight + (y + 1) * width + x;
+                    let density: number;
+                    let densityAbove: number;
+                    if (isFlat) {
+                        const flatH = Math.round(16 + rawH * 32);
+                        density = y < flatH ? 10.0 : -10.0;
+                        densityAbove =
+                            y === maxHeight - 1 ? -10.0 : y + 1 < flatH ? 10.0 : -10.0;
+                    } else {
+                        const targetSurface = baseY + rawH * heightRange;
+                        density = targetSurface - y;
+                        if (biome === "desert") {
+                            density += 0.5;
+                        } else if (biome === "forest" || biome === "jungle") {
+                            density -= 0.5;
+                        }
+                        density += continentalnessNoise[idx]! * 2.5 * (1.0 - flatF);
+                        if (y <= 1) {
+                            density = 10.0;
+                        }
+                        if (y === maxHeight - 1) {
+                            densityAbove = -10.0;
+                        } else {
+                            const y2 = y + 1;
+                            densityAbove = targetSurface - y2;
+                            if (biome === "desert") {
+                                densityAbove += 0.5;
+                            } else if (biome === "forest" || biome === "jungle") {
+                                densityAbove -= 0.5;
+                            }
+                            densityAbove += continentalnessNoise[ai]! * 2.5 * (1.0 - flatF);
+                            if (y2 <= 1) {
+                                densityAbove = 10.0;
+                            }
+                        }
+                    }
+                    if (density >= 0 && densityAbove < 0) {
+                        surfaceHeight = y;
+                        break;
+                    }
+                }
+                blockY[bIdx] = surfaceHeight;
+            }
+        }
+        previewMatchesWorldSurface = true;
+    }
+
+    return { blockY, biomeMap, seaLevel, width, length, previewMatchesWorldSurface };
 }

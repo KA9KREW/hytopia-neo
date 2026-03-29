@@ -5,6 +5,17 @@ import CreativeInventoryUI from "./ui";
 import { initCreativeInventoryGame } from "./game";
 
 const logger = new Logger("CreativeInventoryClient");
+
+type ConnectionLike = {
+    room?: {
+        state?: {
+            plugins?: {
+                get(id: string): unknown;
+            };
+        };
+    };
+};
+
 export default function PluginCreativeInventoryClient(): ClientPlugin {
     return new ClientPlugin({
         id: "plugin-creative-inventory",
@@ -14,7 +25,17 @@ export default function PluginCreativeInventoryClient(): ClientPlugin {
         author: "Hytopia",
         dependencies: ["plugin-simple-hotbar", "plugin-voxel-world", "plugin-voxel-world-renderer", "plugin-simple-fake-cursor"],
         init: async (runtime: ClientRuntime, _state: PluginState) => {
-            runtime.addOverlay(<CreativeInventoryUI />);
+            const connection = runtime.getInterface<ConnectionLike>("connection");
+            const survival = connection?.room?.state?.plugins?.get("sandbox-survival") as
+                | { hideCreativeInventory?: boolean }
+                | undefined;
+            const hideCreative = survival?.hideCreativeInventory === true;
+            if (!hideCreative) {
+                runtime.addOverlay(<CreativeInventoryUI />);
+            }
+            else {
+                logger.info("Creative inventory UI hidden (sandbox-survival.hideCreativeInventory)");
+            }
             initCreativeInventoryGame(runtime);
             logger.info("Creative inventory client plugin initialized");
         },

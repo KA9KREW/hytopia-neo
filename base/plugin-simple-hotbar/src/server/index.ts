@@ -2,10 +2,14 @@ import { ServerPlugin, type ServerRuntime } from "@hytopia.com/neo-core/server";
 import { Logger } from "@hytopia.com/neo-core/shared/utils";
 import {
     ENSURE_PLAYER_MESSAGE,
+    INVENTORY_ACTION_MESSAGE,
     SELECT_SLOT_MESSAGE,
     SET_ITEM_MESSAGE,
     SimpleHotbarState,
 } from "../shared";
+import { applyInventoryAction } from "./systems/applyInventoryAction";
+
+export { applyInventoryAction } from "./systems/applyInventoryAction";
 import { ensureHotbarPlayer } from "./systems/ensureHotbarPlayer";
 import { removeHotbarPlayer } from "./systems/removeHotbarPlayer";
 import { selectHotbarSlot } from "./systems/selectHotbarSlot";
@@ -32,6 +36,9 @@ export default function PluginSimpleHotbarServer(): ServerPlugin {
             });
             runtime.onMessage(SET_ITEM_MESSAGE, (client: ServerClientRef, payload: unknown) => {
                 setHotbarItem(state, client, payload);
+            });
+            runtime.onMessage(INVENTORY_ACTION_MESSAGE, (client: ServerClientRef, payload: unknown) => {
+                applyInventoryAction(state, client, payload);
             });
 
             runtime.onClientLeave((client: ServerClientRef) => {

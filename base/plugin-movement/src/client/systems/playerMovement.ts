@@ -43,24 +43,33 @@ const COLUMN_CHUNK_SIZE = 16;
 /** When streaming, try this many nearest loaded chunks before sky-fallback at origin. */
 const RESCUE_MAX_LOADED_CHUNKS_TO_SAMPLE = 48;
 
+const THIRD_PERSON_DISTANCE = 4.2;
+const THIRD_PERSON_HEIGHT = 0.45;
+
+/** World-space eye used for collision, swimming, networking — not the rendered camera when third-person is on. */
+export const localPlayerLogicalEyeRef = { current: new THREE.Vector3() };
+
+/** Updated every tick — use to show/hide a local body mesh (third person). */
+export const localThirdPersonActiveRef = { current: false };
+
 function rescueCameraAboveTerrain(
-    camera: PerspectiveCamera,
+    eye: THREE.Vector3,
     voxelWorld: VoxelWorldClientInterface,
     physics: PlayerPhysicsState,
     lastGroundedGx: number | null,
     lastGroundedGz: number | null,
 ): void {
-    const gx = Math.floor(camera.position.x);
-    const gz = Math.floor(camera.position.z);
+    const gx = Math.floor(eye.x);
+    const gz = Math.floor(eye.z);
 
     const trySetAt = (wx: number, wz: number): boolean => {
         const h = voxelWorld.getColumnHeight(wx, wz);
         if (h < 0) {
             return false;
         }
-        camera.position.x = wx + 0.5;
-        camera.position.z = wz + 0.5;
-        camera.position.y = h + 1 + PLAYER_EYE_HEIGHT;
+        eye.x = wx + 0.5;
+        eye.z = wz + 0.5;
+        eye.y = h + 1 + PLAYER_EYE_HEIGHT;
         physics.velocityY = 0;
         physics.grounded = true;
         return true;
@@ -121,7 +130,7 @@ function rescueCameraAboveTerrain(
         return;
     }
 
-    camera.position.set(0, 120 + PLAYER_EYE_HEIGHT, 0);
+    eye.set(0, 120 + PLAYER_EYE_HEIGHT, 0);
     physics.velocityY = 0;
     physics.grounded = false;
 }
@@ -151,10 +160,10 @@ function isLiquidBlockAt(voxelWorld: VoxelWorldClientInterface, bx: number, by: 
     return blockTypeIsLiquidLike(voxelWorld.getBlockTypes().get(id));
 }
 
-function isBodyInLiquid(camera: PerspectiveCamera, voxelWorld: VoxelWorldClientInterface): boolean {
-    const px = Math.floor(camera.position.x);
-    const pz = Math.floor(camera.position.z);
-    const feetY = camera.position.y - PLAYER_EYE_HEIGHT;
+function isBodyInLiquid(eye: THREE.Vector3, voxelWorld: VoxelWorldClientInterface): boolean {
+    const px = Math.floor(eye.x);
+    const pz = Math.floor(eye.z);
+    const feetY = eye.y - PLAYER_EYE_HEIGHT;
     const topY = feetY + PLAYER_HEIGHT - 0.08;
     const lowBy = Math.floor(feetY + 0.08);
     const highBy = Math.floor(topY);
@@ -175,11 +184,17 @@ export function isLocalPlayerInFlyMode() {
     return flying;
 }
 
+/** Set `.current` to snap the local player next movement tick (feet Y, not camera Y). Cleared after apply. */
+export type LocalTeleportRef = {
+    current: { feetX: number; feetY: number; feetZ: number; yaw?: number } | null;
+};
+
 export function createPlayerMovementSystem(
     camera: PerspectiveCamera,
     keysPressed: Set<string>,
     joystickInput: { strafe: number; forward: number },
     voxelWorld: VoxelWorldClientInterface,
+    teleportRef: LocalTeleportRef = { current: null },
 ) {
     const physics: PlayerPhysicsState = { velocityY: 0, grounded: false };
     let lastSpaceTapAtMs = -Infinity;
@@ -190,6 +205,10 @@ export function createPlayerMovementSystem(
     let lastGroundedGx: number | null = null;
     let lastGroundedGz: number | null = null;
     let lastRescueAtMs = -Infinity;
+    let thirdPerson = false;
+
+    const logicalEye = new THREE.Vector3().copy(camera.position);
+    localPlayerLogicalEyeRef.current.copy(logicalEye);
 
     const forward = new THREE.Vector3();
     const right = new THREE.Vector3();
@@ -203,9 +222,18 @@ export function createPlayerMovementSystem(
         return !blockTypeIsLiquidLike(voxelWorld.getBlockTypes().get(id));
     };
 
-    const isInLiquidNow = () => isBodyInLiquid(camera, voxelWorld);
+    const isInLiquidNow = () => isBodyInLiquid(logicalEye, voxelWorld);
 
     document.addEventListener("keydown", (event) => {
+        if (event.code === "KeyV" && !event.repeat) {
+            const t = event.target;
+            if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement) {
+                return;
+            }
+            thirdPerson = !thirdPerson;
+            return;
+        }
+
         if (event.code === "KeyW" && !event.repeat) {
             const now = performance.now();
             if (now - lastForwardTapAtMs <= SPRINT_DOUBLE_TAP_WINDOW_MS) {
@@ -245,13 +273,24 @@ export function createPlayerMovementSystem(
     });
 
     return (context: ClientSystemContext) => {
+        const tp = teleportRef.current;
+        if (tp) {
+            logicalEye.set(tp.feetX, tp.feetY + PLAYER_EYE_HEIGHT, tp.feetZ);
+            if (tp.yaw !== undefined) {
+                camera.rotation.y = tp.yaw;
+            }
+            physics.velocityY = 0;
+            physics.grounded = false;
+            teleportRef.current = null;
+        }
+
         const dt = context.deltaMs / 1000;
         const now = performance.now();
 
         if (!flying) {
-            const y = camera.position.y;
+            const y = logicalEye.y;
             if (y > MAX_SAFE_CAMERA_Y) {
-                rescueCameraAboveTerrain(camera, voxelWorld, physics, lastGroundedGx, lastGroundedGz);
+                rescueCameraAboveTerrain(logicalEye, voxelWorld, physics, lastGroundedGx, lastGroundedGz);
                 lastRescueAtMs = now;
             }
             else {
@@ -261,7 +300,7 @@ export function createPlayerMovementSystem(
                     y < RESCUE_HARD_FLOOR_Y ||
                     (y < softMin && now - lastRescueAtMs >= RESCUE_COOLDOWN_MS);
                 if (needRescue) {
-                    rescueCameraAboveTerrain(camera, voxelWorld, physics, lastGroundedGx, lastGroundedGz);
+                    rescueCameraAboveTerrain(logicalEye, voxelWorld, physics, lastGroundedGx, lastGroundedGz);
                     lastRescueAtMs = now;
                 }
             }
@@ -289,7 +328,7 @@ export function createPlayerMovementSystem(
             moveZ = (moveZ / len) * speed * dt * scaledMagnitude;
         }
 
-        const inWater = !flying && isBodyInLiquid(camera, voxelWorld);
+        const inWater = !flying && isBodyInLiquid(logicalEye, voxelWorld);
         if (inWater) {
             moveX *= IN_WATER_HORIZONTAL_MULT;
             moveZ *= IN_WATER_HORIZONTAL_MULT;
@@ -330,11 +369,11 @@ export function createPlayerMovementSystem(
             dy = physics.velocityY * dt;
         }
 
-        moveAndCollide(camera.position, moveX, dy, moveZ, physics, isSolid);
+        moveAndCollide(logicalEye, moveX, dy, moveZ, physics, isSolid);
 
         if (!flying && physics.grounded) {
-            lastGroundedGx = Math.floor(camera.position.x);
-            lastGroundedGz = Math.floor(camera.position.z);
+            lastGroundedGx = Math.floor(logicalEye.x);
+            lastGroundedGz = Math.floor(logicalEye.z);
         }
 
         const isSprintActive = sprinting && keysPressed.has("KeyW");
@@ -346,5 +385,19 @@ export function createPlayerMovementSystem(
             camera.fov = currentFov;
             camera.updateProjectionMatrix();
         }
+
+        localPlayerLogicalEyeRef.current.copy(logicalEye);
+
+        if (thirdPerson) {
+            camera.position.set(
+                logicalEye.x - forward.x * THIRD_PERSON_DISTANCE,
+                logicalEye.y + THIRD_PERSON_HEIGHT,
+                logicalEye.z - forward.z * THIRD_PERSON_DISTANCE,
+            );
+        } else {
+            camera.position.copy(logicalEye);
+        }
+
+        localThirdPersonActiveRef.current = thirdPerson;
     };
 }

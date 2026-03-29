@@ -1,3 +1,4 @@
+export { BlockType } from "./VoxelWorldState";
 export {
     VoxelWorldState,
     VOXEL_WORLD_CHUNK_MESSAGE,

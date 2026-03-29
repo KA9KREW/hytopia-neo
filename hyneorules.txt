@@ -26,6 +26,8 @@ pnpm run build              # Build core + all plugins (run after schema changes
 pnpm run sandbox-client     # Start client dev server
 pnpm run sandbox-server     # Start game server (port 8181)
 pnpm run sandbox-package    # Package for distribution
+pnpm run dev:stop
+pnpm run server
 ```
 
 After any TypeScript/schema change: **rebuild before testing.**

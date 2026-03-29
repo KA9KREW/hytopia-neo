@@ -83,7 +83,7 @@ export function deriveWorldFromSeed(seed, overrides = {}) {
     const caveFactor = 0.5 + d("cave") * 0.6;        // 0.5–1.1
     const hollowWorld = overrides.hollowWorld === true || (overrides.hollowWorld !== false && d("hollow") > 0.7); // 30% of seeds get hollow
     const oreRarity = 0.78 - d("ore") * 0.2;         // 0.78–0.58 (higher = more ores)
-    const generateOres = d("oresOn") > 0.02;         // 98% of seeds get ores (was 0.15 → 85%)
+    const generateOres = d("oresOn") > 0.001;        // nearly all seeds get ores
 
     // Water level: bias lower for more land; avoid water worlds
     const seaLevelOffset = (d("sea") - 0.5) * 4 - 2;  // -3..+1 (tilt toward lower sea)
@@ -94,6 +94,12 @@ export function deriveWorldFromSeed(seed, overrides = {}) {
     const scale = 0.025 + d("scale") * 0.02;         // 0.025–0.045 (lower = larger features)
     const terrainBlend = 0.25 + d("blend") * 0.35;   // 0.25–0.6
     const elevationExponent = 1.4 + d("elevExp") * 0.6;  // 1.4–2.0 (flat valleys, peaked mountains)
+
+    const caveStyle = overrides.caveStyle || (d("worm") > 0.72 ? "worm" : "regional");
+    const ridgeStrength = 0.055 + d("ridge") * 0.09;
+    const bedrockLayerCount = 4;
+    const subsurfaceCrustDepth = 12 + Math.floor(d("crust") * 9);
+    const crustDeepslateDepth = 4;
 
     return {
         width,
@@ -132,6 +138,11 @@ export function deriveWorldFromSeed(seed, overrides = {}) {
         isCompletelyFlat: false,
         elevationExponent,
         landBias: 0.12 + d("landBias") * 0.1,  // 0.12–0.22 lift heightmap to reduce water
+        ridgeStrength,
+        caveStyle,
+        bedrockLayerCount,
+        subsurfaceCrustDepth,
+        crustDeepslateDepth,
     };
 }
 

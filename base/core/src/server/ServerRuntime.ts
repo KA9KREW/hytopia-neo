@@ -51,6 +51,11 @@ export class ServerRuntime {
         return this._running;
     }
 
+    /** Full Colyseus game state (e.g. read other plugins’ `PluginState` from systems). */
+    public getGameState(): GameState {
+        return this._state;
+    }
+
     public setAuthHandler(handler: ServerAuthHandler) {
         this._authHandler = handler;
     }

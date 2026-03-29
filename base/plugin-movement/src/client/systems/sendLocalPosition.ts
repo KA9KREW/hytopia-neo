@@ -2,9 +2,10 @@ import type { ClientRuntime, ClientSystemContext } from "@hytopia.com/neo-core/c
 import { Euler } from "three";
 import type { ThreeJSRendererInterface } from "@hytopia.com/neo-plugin-threejs-renderer/client";
 import { MOVEMENT_UPDATE_POSITION_MESSAGE } from "../../shared";
+import { localPlayerLogicalEyeRef } from "./playerMovement";
+import { PLAYER_EYE_HEIGHT } from "../utils/voxelCollision";
 
 const POSITION_SEND_INTERVAL_MS = 50;
-const PLAYER_EYE_HEIGHT = 1.6;
 
 export function createSendLocalPositionSystem(runtime: ClientRuntime) {
     const cameraEuler = new Euler(0, 0, 0, "YXZ");
@@ -24,11 +25,12 @@ export function createSendLocalPositionSystem(runtime: ClientRuntime) {
         accumulatedMs -= POSITION_SEND_INTERVAL_MS;
 
         const camera = rendererInterface.getCamera();
+        const eye = localPlayerLogicalEyeRef.current;
         cameraEuler.setFromQuaternion(camera.quaternion);
         runtime.sendMessage(MOVEMENT_UPDATE_POSITION_MESSAGE, {
-            x: camera.position.x,
-            y: camera.position.y - PLAYER_EYE_HEIGHT,
-            z: camera.position.z,
+            x: eye.x,
+            y: eye.y - PLAYER_EYE_HEIGHT,
+            z: eye.z,
             yaw: cameraEuler.y,
             pitch: cameraEuler.x,
         });

@@ -1,11 +1,20 @@
 import { useSyncExternalStore } from "react";
 import type { VoxelWorldRendererClientInterface } from "@hytopia.com/neo-plugin-voxel-world-renderer/client";
-import { EMPTY_HOTBAR_SLOT_VALUE, HOTBAR_SIZE, SELECT_SLOT_MESSAGE, SET_ITEM_MESSAGE } from "../shared";
+import {
+    EMPTY_HOTBAR_SLOT_VALUE,
+    HOTBAR_SIZE,
+    SELECT_SLOT_MESSAGE,
+    SET_ITEM_MESSAGE,
+    STASH_SIZE,
+    WEARABLE_SIZE,
+} from "../shared";
 
 type Listener = () => void;
 
 const listeners = new Set<Listener>();
 let hotbarSlots: number[] = Array.from({ length: HOTBAR_SIZE }, () => EMPTY_HOTBAR_SLOT_VALUE);
+let stashSlots: number[] = Array.from({ length: STASH_SIZE }, () => EMPTY_HOTBAR_SLOT_VALUE);
+let wearablesSlots: number[] = Array.from({ length: WEARABLE_SIZE }, () => EMPTY_HOTBAR_SLOT_VALUE);
 let selectedSlot = 0;
 let sendFn: ((type: string, data: unknown) => void) | null = null;
 const blockMetaById = new Map<number, { name: string; textureUri: string }>();
@@ -48,6 +57,22 @@ export function setHotbarSlots(slots: number[]) {
     notify();
 }
 
+export function setStashSlots(slots: number[]) {
+    stashSlots = slots.slice(0, STASH_SIZE);
+    while (stashSlots.length < STASH_SIZE) {
+        stashSlots.push(EMPTY_HOTBAR_SLOT_VALUE);
+    }
+    notify();
+}
+
+export function setWearablesSlots(slots: number[]) {
+    wearablesSlots = slots.slice(0, WEARABLE_SIZE);
+    while (wearablesSlots.length < WEARABLE_SIZE) {
+        wearablesSlots.push(EMPTY_HOTBAR_SLOT_VALUE);
+    }
+    notify();
+}
+
 export function setSelectedSlot(slot: number) {
     selectedSlot = slot;
     notify();
@@ -55,6 +80,14 @@ export function setSelectedSlot(slot: number) {
 
 export function getHotbarSlots(): number[] {
     return hotbarSlots;
+}
+
+export function getStashSlots(): number[] {
+    return stashSlots;
+}
+
+export function getWearablesSlots(): number[] {
+    return wearablesSlots;
 }
 
 export function getSelectedSlot(): number {

@@ -1,6 +1,6 @@
 import type { VoxelWorldClientInterface } from "@hytopia.com/neo-plugin-voxel-world/client";
 import * as THREE from "three";
-import type { PerspectiveCamera, Scene, ShaderMaterial } from "three";
+import type { Scene, ShaderMaterial, Vector3 } from "three";
 
 function blockTypeIsLiquidLike(
     info: { isLiquid: boolean; name: string; textureUri: string } | undefined,
@@ -51,12 +51,12 @@ function setSubmergedUniform(mat: THREE.Material, v: number) {
 export function applyUnderwaterVisuals(
     scene: Scene,
     voxelWorld: VoxelWorldClientInterface,
-    camera: PerspectiveCamera,
+    eyeWorld: Vector3,
     opaqueMaterial: THREE.Material,
     transparentMaterial: THREE.Material,
     deltaSeconds: number,
 ) {
-    const target = isCameraEyeInLiquid(voxelWorld, camera.position) ? 1 : 0;
+    const target = isCameraEyeInLiquid(voxelWorld, eyeWorld) ? 1 : 0;
     const k = 1 - Math.exp(-deltaSeconds * 5.5);
     smoothedSubmerged += (target - smoothedSubmerged) * k;
 

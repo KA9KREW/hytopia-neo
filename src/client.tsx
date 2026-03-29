@@ -6,6 +6,7 @@ import PluginThreeJSRendererClient from "@hytopia.com/neo-plugin-threejs-rendere
 import PluginVoxelWorldRendererClient from "@hytopia.com/neo-plugin-voxel-world-renderer/client";
 import PluginVoxelWorldClient from "@hytopia.com/neo-plugin-voxel-world/client";
 import PluginSandboxWorldSelectClient from "./client/sandboxWorldSelectClient.tsx";
+import PluginSurvivalModeClient from "./client/survivalModeClient.tsx";
 import PluginGradientSkyboxClient from "@hytopia.com/neo-plugin-gradient-skybox/client";
 import PluginBlockOverlayClient from "@hytopia.com/neo-plugin-block-overlay/client";
 import PluginSimpleHotbarClient from "@hytopia.com/neo-plugin-simple-hotbar/client";
@@ -15,6 +16,7 @@ import PluginCreativeInventoryClient from "@hytopia.com/neo-plugin-creative-inve
 import PluginSimplePlayerRendererClient from "@hytopia.com/neo-plugin-simple-player-renderer/client";
 import PluginPlayerCosmeticsClient from "@hytopia.com/neo-plugin-player-cosmetics/client";
 import PluginCrosshairClient from "@hytopia.com/neo-plugin-crosshair/client";
+import PluginBackpackMenuClient from "./client/backpackMenuClient.tsx";
 
 async function main() {
     const builder = new ClientBuilder();
@@ -27,6 +29,7 @@ async function main() {
     builder.addPlugin(PluginGradientSkyboxClient());
     builder.addPlugin(PluginBlockOverlayClient());
     builder.addPlugin(PluginSimpleHotbarClient());
+    builder.addPlugin(PluginBackpackMenuClient());
     builder.addPlugin(PluginSimpleFakeCursorClient());
     builder.addPlugin(PluginBlockInteractionClient());
     builder.addPlugin(PluginCreativeInventoryClient());
@@ -34,6 +37,7 @@ async function main() {
     builder.addPlugin(PluginPlayerCosmeticsClient());
     builder.addPlugin(PluginCrosshairClient());
     builder.addPlugin(PluginSandboxWorldSelectClient());
+    builder.addPlugin(PluginSurvivalModeClient());
 
     const runtime = await builder.build();
     runtime.start();

@@ -1,5 +1,10 @@
 import { useEffect, useRef } from "react";
-import { computePreviewData, deriveWorldFromSeed, seedStringToNumber } from "../shared/worldEditorSeed/index.ts";
+import {
+    computePreviewData,
+    deriveWorldFromSeed,
+    PREVIEW_3D_VOXEL_BUDGET,
+    seedStringToNumber,
+} from "../shared/worldEditorSeed/index.ts";
 
 const PREVIEW_COLORS: Record<string, [number, number, number]> = {
     blue: [21, 101, 192],
@@ -21,6 +26,49 @@ function previewGridSize(width: number, depth: number, maxPx: number): { pw: num
     return { pw: Math.max(16, Math.floor(pw * s)), pd: Math.max(16, Math.floor(pd * s)) };
 }
 
+function terrainRgbAt(
+    wx: number,
+    wz: number,
+    gw: number,
+    gd: number,
+    blockY: Int32Array,
+    biomeMap: string[],
+    seaLevel: number,
+): [number, number, number] {
+    const i = wz * gw + wx;
+    const y = blockY[i]!;
+    const biome = biomeMap[i]!;
+    const snowY = seaLevel + 20;
+    if (biome === "ocean" || y < seaLevel) {
+        return PREVIEW_COLORS.blue;
+    }
+    if (biome === "desert") {
+        return PREVIEW_COLORS.sand;
+    }
+    if (y >= snowY) {
+        return PREVIEW_COLORS.white;
+    }
+    if (y >= seaLevel + 12) {
+        return PREVIEW_COLORS.grey;
+    }
+    let hasWaterNeighbor = false;
+    for (let dz = -1; dz <= 1 && !hasWaterNeighbor; dz++) {
+        for (let dx = -1; dx <= 1 && !hasWaterNeighbor; dx++) {
+            if (!dx && !dz) {
+                continue;
+            }
+            const nx = wx + dx;
+            const nz = wz + dz;
+            if (nx >= 0 && nx < gw && nz >= 0 && nz < gd) {
+                if (blockY[nz * gw + nx]! < seaLevel) {
+                    hasWaterNeighbor = true;
+                }
+            }
+        }
+    }
+    return hasWaterNeighbor ? PREVIEW_COLORS.sand : PREVIEW_COLORS.green;
+}
+
 export type SandboxWorldEditorSeedPreviewProps = {
     seed: string;
     /** World X extent (blocks). */
@@ -35,7 +83,9 @@ export type SandboxWorldEditorSeedPreviewProps = {
 };
 
 /**
- * 1:1 topography preview matching HYTOPIA World Editor `SeedGeneratorToolOptionsSection` / `computePreviewData`.
+ * Topography preview using the same `computePreviewData` pipeline as the server.
+ * When the world fits the 3D preview budget, simulation uses full width×depth so noise matches generated maps;
+ * the canvas is still downscaled for display only.
  */
 export function SandboxWorldEditorSeedPreview(props: SandboxWorldEditorSeedPreviewProps) {
     const {
@@ -48,17 +98,23 @@ export function SandboxWorldEditorSeedPreview(props: SandboxWorldEditorSeedPrevi
         maxWorldHeight = 512,
     } = props;
     const canvasRef = useRef<HTMLCanvasElement>(null);
+    const surfaceNoteRef = useRef<HTMLSpanElement>(null);
 
     useEffect(() => {
         const c = canvasRef.current;
         if (!c || widthBlocks < 1 || depthBlocks < 1 || heightBlocks < 16) {
             return;
         }
-        const { pw, pd } = previewGridSize(widthBlocks, depthBlocks, maxPreviewPixels);
+        const { pw: cw, pd: cd } = previewGridSize(widthBlocks, depthBlocks, maxPreviewPixels);
+        const voxelBudget = widthBlocks * depthBlocks * heightBlocks;
+        const useFullSimGrid = voxelBudget <= PREVIEW_3D_VOXEL_BUDGET;
+        const simW = useFullSimGrid ? widthBlocks : cw;
+        const simD = useFullSimGrid ? depthBlocks : cd;
+
         const seedNum = seedStringToNumber(seed.trim() || "0");
         const derived = deriveWorldFromSeed(seed.trim() || "0", {
-            width: pw,
-            length: pd,
+            width: simW,
+            length: simD,
             maxHeight: heightBlocks,
             clearMap: true,
             hollowWorld: false,
@@ -67,55 +123,26 @@ export function SandboxWorldEditorSeedPreview(props: SandboxWorldEditorSeedPrevi
         });
         const settings = {
             ...derived,
-            width: pw,
-            length: pd,
+            width: simW,
+            length: simD,
             maxHeight: heightBlocks,
         };
-        const { blockY, biomeMap, seaLevel } = computePreviewData(settings, seedNum);
-        const snowY = seaLevel + 20;
+        const { blockY, biomeMap, seaLevel, previewMatchesWorldSurface } = computePreviewData(settings, seedNum);
 
         const ctx = c.getContext("2d");
         if (!ctx) {
             return;
         }
-        c.width = pw;
-        c.height = pd;
-        const img = ctx.createImageData(pw, pd);
+        c.width = cw;
+        c.height = cd;
+        const img = ctx.createImageData(cw, cd);
 
-        for (let z = 0; z < pd; z++) {
-            for (let x = 0; x < pw; x++) {
-                const i = z * pw + x;
-                const y = blockY[i]!;
-                const biome = biomeMap[i]!;
-                let r: number;
-                let g: number;
-                let b: number;
-                if (biome === "ocean" || y < seaLevel) {
-                    [r, g, b] = PREVIEW_COLORS.blue;
-                }
-                else if (biome === "desert") {
-                    [r, g, b] = PREVIEW_COLORS.sand;
-                }
-                else if (y >= snowY) {
-                    [r, g, b] = PREVIEW_COLORS.white;
-                }
-                else if (y >= seaLevel + 12) {
-                    [r, g, b] = PREVIEW_COLORS.grey;
-                }
-                else {
-                    let hasWaterNeighbor = false;
-                    for (let dz = -1; dz <= 1 && !hasWaterNeighbor; dz++) {
-                        for (let dx = -1; dx <= 1 && !hasWaterNeighbor; dx++) {
-                            if ((dx || dz) && z + dz >= 0 && z + dz < pd && x + dx >= 0 && x + dx < pw) {
-                                if (blockY[(z + dz) * pw + (x + dx)]! < seaLevel) {
-                                    hasWaterNeighbor = true;
-                                }
-                            }
-                        }
-                    }
-                    [r, g, b] = hasWaterNeighbor ? PREVIEW_COLORS.sand : PREVIEW_COLORS.green;
-                }
-                const o = i * 4;
+        for (let z = 0; z < cd; z++) {
+            for (let x = 0; x < cw; x++) {
+                const wx = Math.min(simW - 1, Math.floor((x * simW) / cw));
+                const wz = Math.min(simD - 1, Math.floor((z * simD) / cd));
+                const [r, g, b] = terrainRgbAt(wx, wz, simW, simD, blockY, biomeMap, seaLevel);
+                const o = (z * cw + x) * 4;
                 img.data[o] = r;
                 img.data[o + 1] = g;
                 img.data[o + 2] = b;
@@ -123,35 +150,50 @@ export function SandboxWorldEditorSeedPreview(props: SandboxWorldEditorSeedPrevi
             }
         }
         ctx.putImageData(img, 0, 0);
+
+        const noteEl = surfaceNoteRef.current;
+        if (noteEl) {
+            const simNote = useFullSimGrid
+                ? `Simulation grid ${simW}×${simD} (same as world); canvas ${cw}×${cd} for display. `
+                : `Simulation grid ${simW}×${simD} (downscaled — world exceeds ${PREVIEW_3D_VOXEL_BUDGET.toLocaleString()} voxel budget). `;
+            noteEl.textContent =
+                simNote
+                + (previewMatchesWorldSurface
+                    ? "Surface uses 3D density isosurface like full generation."
+                    : "Quick heightmap pass only; full map may differ where 3D density applies.");
+        }
     }, [seed, widthBlocks, depthBlocks, heightBlocks, maxPreviewPixels, maxWorldEdge, maxWorldHeight]);
 
     const maxDim = 220;
-    const { pw, pd } = previewGridSize(
+    const { pw: cw, pd: cd } = previewGridSize(
         Math.max(1, widthBlocks),
         Math.max(1, depthBlocks),
         maxPreviewPixels,
     );
-    const scale = Math.min(1, maxDim / Math.max(pw, pd, 1));
+    const scale = Math.min(1, maxDim / Math.max(cw, cd, 1));
+    const fitsBudget = widthBlocks * depthBlocks * heightBlocks <= PREVIEW_3D_VOXEL_BUDGET;
 
     return (
         <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 10 }}>
             <span style={{ fontSize: 10, color: "#888" }}>
-                Terrain preview (World Editor — scaled to {pw}×{pd} when large; full generation uses {widthBlocks}×{depthBlocks})
+                Terrain preview ({fitsBudget ? "full-size simulation" : "downscaled simulation"}; canvas {cw}×{cd} · world{" "}
+                {widthBlocks}×{depthBlocks})
             </span>
+            <span ref={surfaceNoteRef} style={{ fontSize: 9, color: "#6a9", lineHeight: 1.4 }} />
             <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
                 <canvas
                     ref={canvasRef}
-                    width={pw}
-                    height={pd}
+                    width={cw}
+                    height={cd}
                     style={{
-                        width: pw * scale,
-                        height: pd * scale,
+                        width: cw * scale,
+                        height: cd * scale,
                         imageRendering: "pixelated",
                         border: "2px solid #444",
                         borderRadius: 4,
                         background: "#111",
                     }}
-                    title="1:1 topography preview (HYTOPIA World Editor seed pipeline)"
+                    title="HYTOPIA World Editor seed pipeline (computePreviewData)"
                 />
                 <div style={{ fontSize: 9, color: "#666", lineHeight: 1.5, maxWidth: 200 }}>
                     <div>

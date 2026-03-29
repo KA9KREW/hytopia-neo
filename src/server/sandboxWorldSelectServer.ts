@@ -17,7 +17,23 @@ import {
     writeThinProceduralSeedMapFiles,
 } from "@hytopia.com/neo-plugin-voxel-world/server/seedTerrainGenerator";
 import { generateWorldEditorTerrainMapSync } from "@hytopia.com/neo-plugin-voxel-world/server/worldEditorGenerateFullMap";
+import { findProjectRoot } from "./projectPaths.ts";
 import {
+    applySurvivalFromSave,
+    markSurvivalLootRestoredFromDisk,
+    snapshotSurvivalForSave,
+} from "./survivalModeServer.ts";
+import type { SurvivalPersistSnapshot } from "../shared/survivalPersist.ts";
+import type { SurvivalModeState } from "../shared/survivalModeState.ts";
+import {
+    HOTBAR_SIZE,
+    STASH_SIZE,
+    WEARABLE_SIZE,
+    type PlayerHotbarState,
+    type SimpleHotbarState,
+} from "@hytopia.com/neo-plugin-simple-hotbar/shared";
+import {
+    SANDBOX_ENVIRONMENT_FEATURES_MESSAGE,
     SANDBOX_EXIT_TO_MENU_MESSAGE,
     SANDBOX_GENERATE_SEED_MAP_MESSAGE,
     SANDBOX_SEED_GENERATION_PROGRESS_MESSAGE,
@@ -25,12 +41,63 @@ import {
     SANDBOX_MENU_NOTIFY_MESSAGE,
     SANDBOX_SAVE_NOW_MESSAGE,
     SANDBOX_WORLD_SELECT_MESSAGE,
+    type SandboxEnvironmentFeature,
     SandboxWorldSelectState,
 } from "../shared/sandboxWorldSelectState.ts";
+import { enrichEnvironmentTraderNpcs } from "../shared/traderNpcs.ts";
+import { clearTraderStockForMap } from "./traderStockRegistry.ts";
 
 const logger = new Logger("SandboxWorldSelect");
 
 const VOXEL_WORLD_CHUNKS_DONE_MESSAGE = "voxel-world:chunks-done";
+
+function environmentFeaturesSidecarPath(mapJsonPath: string): string {
+    return mapJsonPath.replace(/\.json$/i, ".environment-features.json");
+}
+
+function tryReadEnvironmentFeaturesSidecar(mapJsonPath: string): SandboxEnvironmentFeature[] {
+    const sc = environmentFeaturesSidecarPath(mapJsonPath);
+    if (!existsSync(sc)) {
+        return [];
+    }
+    try {
+        const raw = JSON.parse(readFileSync(sc, "utf8")) as { version?: number; features?: unknown };
+        if (!Array.isArray(raw.features)) {
+            return [];
+        }
+        const out: SandboxEnvironmentFeature[] = [];
+        for (const f of raw.features) {
+            if (!f || typeof f !== "object") {
+                continue;
+            }
+            const o = f as Record<string, unknown>;
+            if (
+                typeof o.modelUrl !== "string"
+                || typeof o.x !== "number"
+                || typeof o.y !== "number"
+                || typeof o.z !== "number"
+            ) {
+                continue;
+            }
+            out.push({
+                kind: typeof o.kind === "string" ? o.kind : "site",
+                modelUrl: o.modelUrl,
+                x: o.x,
+                y: o.y,
+                z: o.z,
+                yawDeg: typeof o.yawDeg === "number" ? o.yawDeg : 0,
+                scale: typeof o.scale === "number" && Number.isFinite(o.scale) ? o.scale : 1,
+                ...(typeof o.traderId === "string" ? { traderId: o.traderId } : {}),
+                ...(typeof o.traderSpecialty === "string" ? { traderSpecialty: o.traderSpecialty } : {}),
+                ...(o.isTrader === true ? { isTrader: true } : {}),
+            });
+        }
+        return out;
+    }
+    catch {
+        return [];
+    }
+}
 
 function sandboxChunkNetBatchSize(): number {
     const v = Number.parseInt(process.env.VOXEL_CHUNK_NET_BATCH ?? "16", 10);
@@ -54,7 +121,7 @@ const CHUNK_VOLUME = CHUNK_SIZE * 256 * CHUNK_SIZE;
 
 const BUILTIN_MAP_ID = "__builtin__";
 
-const SAVE_VERSION = 3 as const;
+const SAVE_VERSION = 4 as const;
 
 type SaveChunk = { x: number; z: number; pairs: number[] };
 type SavePlayer = {
@@ -66,13 +133,24 @@ type SavePlayer = {
     pitch: number;
 };
 
+/** Single-player inventory snapshot (hotbar + stash + wearables). Omit when more than one client has a hotbar. */
+type SaveInventory = {
+    slots: number[];
+    stash: number[];
+    wearables: number[];
+};
+
 type SaveFile = {
-    version: typeof SAVE_VERSION | 2;
+    version: typeof SAVE_VERSION | 2 | 3;
     savedAt: string;
     chunks: SaveChunk[];
     players: SavePlayer[];
     mapId?: string;
     seed?: string;
+    /** Present from save format v4 when sandbox-survival is active. */
+    survival?: SurvivalPersistSnapshot;
+    /** Present when exactly one player had hotbar state at save time (v4+). */
+    inventory?: SaveInventory;
 };
 
 type GameRoomLike = {
@@ -116,7 +194,7 @@ function sanitizeMapIdForPath(mapId: string): string {
 }
 
 function saveDir(): string {
-    return path.join(process.cwd(), "data", "world-saves");
+    return path.join(findProjectRoot(), "data", "world-saves");
 }
 
 function savePathForMap(mapId: string): string {
@@ -127,6 +205,138 @@ function fileMapKey(f: SaveFile): string {
     return f.mapId ?? f.seed ?? "";
 }
 
+function survivalPersistFieldOk(v: unknown): boolean {
+    if (v === undefined) {
+        return true;
+    }
+    if (!v || typeof v !== "object") {
+        return false;
+    }
+    const o = v as Record<string, unknown>;
+    if (!Array.isArray(o.lootSites) || !Array.isArray(o.zombies)) {
+        return false;
+    }
+    if (o.worldPickups !== undefined && !Array.isArray(o.worldPickups)) {
+        return false;
+    }
+    const wp = o.worldPickups as unknown[] | undefined;
+    if (wp) {
+        for (const row of wp) {
+            if (!row || typeof row !== "object") {
+                return false;
+            }
+            const r = row as Record<string, unknown>;
+            if (typeof r.id !== "string" || typeof r.x !== "number" || typeof r.y !== "number" || typeof r.z !== "number") {
+                return false;
+            }
+            if (typeof r.blockId !== "number" || !Number.isFinite(r.blockId)) {
+                return false;
+            }
+        }
+    }
+    if (o.traderStock !== undefined) {
+        if (typeof o.traderStock !== "object" || o.traderStock === null || Array.isArray(o.traderStock)) {
+            return false;
+        }
+        const ts = o.traderStock as Record<string, unknown>;
+        for (const v of Object.values(ts)) {
+            if (!Array.isArray(v)) {
+                return false;
+            }
+            if (!v.every(x => typeof x === "number" && Number.isFinite(x) && x >= 0)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+function inventoryPersistFieldOk(v: unknown): boolean {
+    if (v === undefined) {
+        return true;
+    }
+    if (!v || typeof v !== "object") {
+        return false;
+    }
+    const o = v as Record<string, unknown>;
+    if (!Array.isArray(o.slots) || !Array.isArray(o.stash) || !Array.isArray(o.wearables)) {
+        return false;
+    }
+    if (o.slots.length !== HOTBAR_SIZE || o.stash.length !== STASH_SIZE || o.wearables.length !== WEARABLE_SIZE) {
+        return false;
+    }
+    const flat = [...o.slots, ...o.stash, ...o.wearables] as unknown[];
+    return flat.every(x => typeof x === "number" && Number.isFinite(x) && x >= 0);
+}
+
+function snapshotHotbarIfSolo(room: GameRoomLike | null): SaveInventory | undefined {
+    if (!room) {
+        return undefined;
+    }
+    const hb = room.state.plugins.get("plugin-simple-hotbar") as SimpleHotbarState | undefined;
+    if (!hb?.players || hb.players.size !== 1) {
+        return undefined;
+    }
+    let ps: PlayerHotbarState | undefined;
+    hb.players.forEach(p => {
+        ps = p;
+    });
+    if (!ps) {
+        return undefined;
+    }
+    return {
+        slots: Array.from({ length: HOTBAR_SIZE }, (_, i) => Math.max(0, Math.floor(Number(ps!.slots[i]) || 0))),
+        stash: Array.from({ length: STASH_SIZE }, (_, i) => Math.max(0, Math.floor(Number(ps!.stash[i]) || 0))),
+        wearables: Array.from({ length: WEARABLE_SIZE }, (_, i) =>
+            Math.max(0, Math.floor(Number(ps!.wearables[i]) || 0)),
+        ),
+    };
+}
+
+function applyHotbarInventoryFromSave(room: GameRoomLike, inv: SaveInventory): boolean {
+    const hb = room.state.plugins.get("plugin-simple-hotbar") as SimpleHotbarState | undefined;
+    if (!hb?.players || hb.players.size !== 1) {
+        return false;
+    }
+    let ps: PlayerHotbarState | undefined;
+    hb.players.forEach(p => {
+        ps = p;
+    });
+    if (!ps) {
+        return false;
+    }
+    for (let i = 0; i < HOTBAR_SIZE; i++) {
+        ps.slots[i] = Math.max(0, Math.floor(Number(inv.slots[i]) || 0));
+    }
+    for (let j = 0; j < STASH_SIZE; j++) {
+        ps.stash[j] = Math.max(0, Math.floor(Number(inv.stash[j]) || 0));
+    }
+    for (let w = 0; w < WEARABLE_SIZE; w++) {
+        ps.wearables[w] = Math.max(0, Math.floor(Number(inv.wearables[w]) || 0));
+    }
+    return true;
+}
+
+function scheduleHotbarInventoryRestore(room: GameRoomLike, inv: SaveInventory | undefined): void {
+    if (!inv) {
+        return;
+    }
+    let attempts = 0;
+    const tick = () => {
+        if (applyHotbarInventoryFromSave(room, inv)) {
+            logger.info("Applied inventory from world save (solo session).");
+            return;
+        }
+        attempts++;
+        if (attempts > 80) {
+            logger.warn("Inventory restore skipped: need a single connected player with hotbar state.");
+            return;
+        }
+        setTimeout(tick, 125);
+    };
+    setTimeout(tick, 50);
+}
+
 function isSaveFile(value: unknown): value is SaveFile {
     if (!value || typeof value !== "object") {
         return false;
@@ -134,11 +344,13 @@ function isSaveFile(value: unknown): value is SaveFile {
     const o = value as Record<string, unknown>;
     const key = typeof o.mapId === "string" ? o.mapId : typeof o.seed === "string" ? o.seed : null;
     return (
-        (o.version === SAVE_VERSION || o.version === 2)
+        (o.version === SAVE_VERSION || o.version === 3 || o.version === 2)
         && typeof key === "string"
         && typeof o.savedAt === "string"
         && Array.isArray(o.chunks)
         && Array.isArray(o.players)
+        && survivalPersistFieldOk(o.survival)
+        && inventoryPersistFieldOk(o.inventory)
     );
 }
 
@@ -274,17 +486,41 @@ function applyPlayerSnapshot(movement: MovementState | undefined, players: SaveP
     }
 }
 
-async function writeSaveAsync(mapId: string, world: VoxelWorldLike, movement: MovementState | undefined): Promise<void> {
+function restoreSurvivalFromSave(room: GameRoomLike, mapId: string, saved: SaveFile): void {
+    if (!saved.survival) {
+        return;
+    }
+    const survival = room.state.plugins.get("sandbox-survival") as SurvivalModeState | undefined;
+    if (!survival) {
+        return;
+    }
+    const voxelPlug = room.state.plugins.get("plugin-voxel-world") as { mapEpoch?: number } | undefined;
+    const mapEpoch = Number.isFinite(voxelPlug?.mapEpoch) ? (voxelPlug!.mapEpoch as number) : 0;
+    applySurvivalFromSave(survival, saved.survival, mapId);
+    markSurvivalLootRestoredFromDisk(`${mapId}|${mapEpoch}`);
+}
+
+async function writeSaveAsync(
+    mapId: string,
+    world: VoxelWorldLike,
+    movement: MovementState | undefined,
+    room: GameRoomLike | null,
+): Promise<void> {
     const chunks = await collectWorldSnapshotYielding(world);
     await new Promise<void>(resolve => {
         setImmediate(resolve);
     });
+    const survivalState = room?.state.plugins.get("sandbox-survival") as SurvivalModeState | undefined;
+    const survivalSnap = snapshotSurvivalForSave(survivalState, mapId);
+    const inventorySnap = snapshotHotbarIfSolo(room);
     const payload: SaveFile = {
         version: SAVE_VERSION,
         mapId,
         savedAt: new Date().toISOString(),
         chunks,
         players: snapshotPlayers(movement),
+        ...(survivalSnap ? { survival: survivalSnap } : {}),
+        ...(inventorySnap ? { inventory: inventorySnap } : {}),
     };
     const dir = saveDir();
     await mkdir(dir, { recursive: true });
@@ -316,7 +552,7 @@ function tryLoadSave(mapId: string): SaveFile | null {
 
 function buildMapCatalog(): string[] {
     const ids: string[] = [];
-    const mapsDir = path.join(process.cwd(), "assets", "maps");
+    const mapsDir = path.join(findProjectRoot(), "assets", "maps");
     if (existsSync(mapsDir)) {
         for (const name of readdirSync(mapsDir)) {
             if (name.endsWith(".json")) {
@@ -325,7 +561,7 @@ function buildMapCatalog(): string[] {
         }
     }
     ids.sort((a, b) => a.localeCompare(b));
-    if (existsSync(path.join(process.cwd(), "assets", "map.json"))) {
+    if (existsSync(path.join(findProjectRoot(), "assets", "map.json"))) {
         ids.unshift(BUILTIN_MAP_ID);
     }
     return ids;
@@ -398,6 +634,7 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
             const pluginState = new SandboxWorldSelectState();
             let gameRoom: GameRoomLike | null = null;
             let seedGenerationInFlight = false;
+            let lastEnvironmentFeatures: SandboxEnvironmentFeature[] = [];
 
             const catalog = buildMapCatalog();
             for (const id of catalog) {
@@ -409,6 +646,7 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
             else {
                 logger.info(`World catalog: ${catalog.join(", ")}`);
             }
+            logger.info(`Maps & saves use project root: ${findProjectRoot()} (override with HYTOPIA_PROJECT_ROOT if needed)`);
 
             const saveIntervalMs = Number.parseInt(process.env.SANDBOX_SAVE_INTERVAL_MS ?? "45000", 10);
             const intervalMs = Number.isFinite(saveIntervalMs) && saveIntervalMs >= 5000 ? saveIntervalMs : 45000;
@@ -420,8 +658,9 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
                 mapId: string,
                 world: VoxelWorldLike,
                 movement: MovementState | undefined,
+                room: GameRoomLike | null,
             ): Promise<void> => {
-                const done = saveQueueTail.then(() => writeSaveAsync(mapId, world, movement));
+                const done = saveQueueTail.then(() => writeSaveAsync(mapId, world, movement, room));
                 saveQueueTail = done.catch(err => {
                     logger.error(`Save failed: ${err instanceof Error ? err.message : String(err)}`);
                 }).then(() => {
@@ -439,13 +678,17 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
                     return;
                 }
                 const movement = gameRoom.state.plugins.get("plugin-movement") as MovementState | undefined;
-                void enqueueWorldSave(pluginState.currentMapId, world, movement);
+                void enqueueWorldSave(pluginState.currentMapId, world, movement, gameRoom);
             };
 
             const timer = setInterval(runSave, intervalMs);
 
-            runtime.onClientJoin((_client, _auth, room) => {
+            runtime.onClientJoin((client, _auth, room) => {
                 gameRoom = room as GameRoomLike;
+                const sender = client as { sessionId: string; send(type: string, data: unknown): void };
+                if (pluginState.worldReady) {
+                    sender.send(SANDBOX_ENVIRONMENT_FEATURES_MESSAGE, { features: lastEnvironmentFeatures });
+                }
             });
 
             runtime.onMessage(SANDBOX_WORLD_SELECT_MESSAGE, (_client, payload, room) => {
@@ -473,7 +716,7 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
                     return;
                 }
 
-                const mapDiskPath = path.join(process.cwd(), "assets", rel);
+                const mapDiskPath = path.join(findProjectRoot(), "assets", rel);
                 if (!existsSync(mapDiskPath)) {
                     logger.warn(`Map file missing: ${mapDiskPath}`);
                     pluginState.mapLoadError = "Map file not found on server.";
@@ -488,6 +731,8 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
                 }
 
                 pluginState.mapLoading = true;
+                lastEnvironmentFeatures = [];
+                clearTraderStockForMap(mapId);
                 pluginState.currentMapId = mapId;
                 pluginState.mapLoadPercent = 0;
                 pluginState.mapLoadPhase = "Starting…";
@@ -550,11 +795,24 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
                                 if (saved && saved.chunks.length > 0) {
                                     applyWorldSnapshot(world, joinedRoom, saved.chunks);
                                     applyPlayerSnapshot(movement, saved.players);
+                                    restoreSurvivalFromSave(joinedRoom, mapId, saved);
+                                    scheduleHotbarInventoryRestore(joinedRoom, saved.inventory);
                                     logger.info(`Restored save for map "${mapId}" (${saved.chunks.length} chunks)`);
                                 }
                             }
 
                             pluginState.worldReady = true;
+                            lastEnvironmentFeatures = enrichEnvironmentTraderNpcs(
+                                tryReadEnvironmentFeaturesSidecar(mapDiskPath),
+                            );
+                            joinedRoom.broadcast(SANDBOX_ENVIRONMENT_FEATURES_MESSAGE, {
+                                features: lastEnvironmentFeatures,
+                            });
+                            if (lastEnvironmentFeatures.length > 0) {
+                                logger.info(
+                                    `Environment features: ${lastEnvironmentFeatures.length} (sidecar or empty)`,
+                                );
+                            }
                             void Promise.resolve().then(runSave);
                         }
                         catch (err) {
@@ -590,7 +848,7 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
                 }
                 const movement = joinedRoom.state.plugins.get("plugin-movement") as MovementState | undefined;
                 const mapId = pluginState.currentMapId;
-                void enqueueWorldSave(mapId, world, movement)
+                void enqueueWorldSave(mapId, world, movement, joinedRoom)
                     .then(() => {
                         joinedRoom.broadcast(SANDBOX_MENU_NOTIFY_MESSAGE, {
                             text: `Saved to data/world-saves/${sanitizeMapIdForPath(mapId)}.json`,
@@ -625,6 +883,7 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
                 world.clearAllChunks();
                 applyWorldSnapshot(world, joinedRoom, saved.chunks);
                 applyPlayerSnapshot(movement, saved.players);
+                restoreSurvivalFromSave(joinedRoom, mapId, saved);
                 joinedRoom.broadcast(SANDBOX_MENU_NOTIFY_MESSAGE, { text: "Loaded save from disk." });
                 logger.info(`Restored save from menu for map "${mapId}" (${saved.chunks.length} chunks)`);
             });
@@ -641,11 +900,13 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
                 void (async () => {
                     if (mapId && world) {
                         try {
-                            await enqueueWorldSave(mapId, world, movement);
+                            await enqueueWorldSave(mapId, world, movement, joinedRoom);
                         } catch (err) {
                             logger.error(`Exit save failed: ${err instanceof Error ? err.message : String(err)}`);
                         }
                     }
+                    lastEnvironmentFeatures = [];
+                    joinedRoom.broadcast(SANDBOX_ENVIRONMENT_FEATURES_MESSAGE, { features: [] });
                     pluginState.worldReady = false;
                     pluginState.currentMapId = "";
                     pluginState.mapLoadError = "";
@@ -667,6 +928,14 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
                 let widthBlocks = 500;
                 let heightBlocks = 128;
                 let depthBlocks = 500;
+                type SeedEnvFeaturesPayload = {
+                    enabled?: unknown;
+                    cities?: unknown;
+                    towns?: unknown;
+                    farms?: unknown;
+                    minSpacingBlocks?: unknown;
+                };
+                let seedEnvFeaturesFromClient: SeedEnvFeaturesPayload | undefined;
                 if (payload && typeof payload === "object") {
                     const p = payload as {
                         seed?: unknown;
@@ -674,6 +943,7 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
                         worldWidth?: unknown;
                         worldHeight?: unknown;
                         worldDepth?: unknown;
+                        environmentFeatures?: unknown;
                     };
                     if (typeof p.seed === "string") {
                         terrainSeed = p.seed.trim();
@@ -689,6 +959,13 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
                     }
                     if (typeof p.worldDepth === "number" && Number.isFinite(p.worldDepth)) {
                         depthBlocks = Math.floor(p.worldDepth);
+                    }
+                    if (
+                        p.environmentFeatures &&
+                        typeof p.environmentFeatures === "object" &&
+                        !Array.isArray(p.environmentFeatures)
+                    ) {
+                        seedEnvFeaturesFromClient = p.environmentFeatures as SeedEnvFeaturesPayload;
                     }
                 }
 
@@ -728,7 +1005,7 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
                 depthBlocks = Math.max(CHUNK, Math.min(maxHorizBlocks, depthBlocks));
                 heightBlocks = Math.max(16, Math.min(maxHeightBlocks, heightBlocks));
 
-                const blockTypesPath = path.join(process.cwd(), "assets", "map.json");
+                const blockTypesPath = path.join(findProjectRoot(), "assets", "map.json");
                 if (!existsSync(blockTypesPath)) {
                     joinedRoom.broadcast(SANDBOX_MENU_NOTIFY_MESSAGE, {
                         text: "Missing assets/map.json for block types.",
@@ -746,9 +1023,54 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
                     return;
                 }
 
-                const mapsDir = path.join(process.cwd(), "assets", "maps");
+                const mapsDir = path.join(findProjectRoot(), "assets", "maps");
                 mkdirSync(mapsDir, { recursive: true });
-                const outPath = path.join(process.cwd(), "assets", rel);
+                const outPath = path.join(findProjectRoot(), "assets", rel);
+
+                const seedEnvFeaturesEnabledByEnv =
+                    process.env.SANDBOX_SEED_ENVIRONMENT_FEATURES === "1" ||
+                    process.env.SANDBOX_SEED_ENVIRONMENT_FEATURES === "true";
+                /** Empty array is valid — POIs still place using built-in glTF placeholders. */
+                const envManifestPath =
+                    process.env.SANDBOX_WORLD_EDITOR_MODELS_MANIFEST?.trim() ||
+                    path.join(findProjectRoot(), "assets", "models", "environment", "manifest.json");
+                const envModelsBaseUrl =
+                    process.env.SANDBOX_WORLD_EDITOR_MODELS_BASE_URL?.trim() || "/assets/models/environment";
+                const parseSeedEnvInt = (key: string, def: number) => {
+                    const n = Number.parseInt(process.env[key] ?? "", 10);
+                    return Number.isFinite(n) && n >= 0 ? n : def;
+                };
+
+                const clampSeedCount = (n: unknown, fallback: number, max = 50) => {
+                    const x = typeof n === "number" && Number.isFinite(n) ? Math.floor(n) : fallback;
+                    return Math.min(max, Math.max(0, x));
+                };
+                const clampSpacing = (n: unknown, fallback: number) => {
+                    const x = typeof n === "number" && Number.isFinite(n) ? Math.floor(n) : fallback;
+                    return Math.min(512, Math.max(8, x));
+                };
+
+                const efClient = seedEnvFeaturesFromClient;
+                const seedEnvFeaturesEnabled =
+                    efClient && Object.prototype.hasOwnProperty.call(efClient, "enabled")
+                        ? efClient.enabled === true
+                        : seedEnvFeaturesEnabledByEnv;
+
+                const seedEnvCities = efClient
+                    ? clampSeedCount(efClient.cities, parseSeedEnvInt("SANDBOX_SEED_ENV_CITIES", 2))
+                    : parseSeedEnvInt("SANDBOX_SEED_ENV_CITIES", 2);
+                const seedEnvTowns = efClient
+                    ? clampSeedCount(efClient.towns, parseSeedEnvInt("SANDBOX_SEED_ENV_TOWNS", 6))
+                    : parseSeedEnvInt("SANDBOX_SEED_ENV_TOWNS", 6);
+                const seedEnvFarms = efClient
+                    ? clampSeedCount(efClient.farms, parseSeedEnvInt("SANDBOX_SEED_ENV_FARMS", 10))
+                    : parseSeedEnvInt("SANDBOX_SEED_ENV_FARMS", 10);
+                const seedEnvMinSpacing = efClient
+                    ? clampSpacing(
+                          efClient.minSpacingBlocks,
+                          parseSeedEnvInt("SANDBOX_SEED_ENV_MIN_SPACING", 96),
+                      )
+                    : parseSeedEnvInt("SANDBOX_SEED_ENV_MIN_SPACING", 96);
 
                 if (seedGenerationInFlight) {
                     joinedRoom.broadcast(SANDBOX_MENU_NOTIFY_MESSAGE, {
@@ -811,6 +1133,19 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
                                     blockTypesSourcePath: blockTypesPath,
                                     maxWorldEdge: maxHorizBlocks,
                                     maxWorldHeight: maxHeightBlocks,
+                                    ...(seedEnvFeaturesEnabled
+                                        ? {
+                                              environmentFeatures: {
+                                                  enabled: true,
+                                                  manifestPath: envManifestPath,
+                                                  modelsBaseUrl: envModelsBaseUrl,
+                                                  cities: seedEnvCities,
+                                                  towns: seedEnvTowns,
+                                                  farms: seedEnvFarms,
+                                                  minSpacingBlocks: seedEnvMinSpacing,
+                                              },
+                                          }
+                                        : {}),
                                 },
                                 { onProgress: onSeedProgress },
                             );
@@ -821,6 +1156,9 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
                                 mapJson.blocks,
                                 estBlocksUpperBound,
                                 { onProgress: onSeedProgress },
+                                mapJson.environmentFeatures?.length
+                                    ? { environmentFeatures: mapJson.environmentFeatures }
+                                    : undefined,
                             );
                         }
 
@@ -851,6 +1189,12 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
             };
             process.once("SIGINT", cleanup);
             process.once("SIGTERM", cleanup);
+
+            runtime.addInterface("sandbox-environment-features", {
+                getFeatures(): SandboxEnvironmentFeature[] {
+                    return lastEnvironmentFeatures;
+                },
+            });
 
             logger.info(`Periodic save every ${intervalMs}ms → ${saveDir()}`);
             return pluginState;

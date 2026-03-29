@@ -25,3 +25,19 @@ export default function PluginSimpleHotbarClient(): ClientPlugin {
 }
 
 export type { SimpleHotbarClientInterface };
+export {
+    HOTBAR_SIZE,
+    INVENTORY_ACTION_MESSAGE,
+    STASH_SIZE,
+    WEARABLE_SIZE,
+} from "../shared";
+export {
+    getBlockMeta,
+    getHotbarSlots,
+    getStashSlots,
+    getWearablesSlots,
+    selectHotbarSlot,
+    setHotbarItem,
+    subscribe,
+} from "./hotbarStore";
+export { createBlockIconDataUrl } from "./ui/blockIconCanvas";

@@ -32,6 +32,8 @@ function derive(seed: string, key: string): number {
     return (h >>> 0) / 4294967296;
 }
 
+export type CaveStyle = "legacy" | "regional" | "worm";
+
 export type DeriveWorldOverrides = {
     width?: number;
     length?: number;
@@ -40,6 +42,8 @@ export type DeriveWorldOverrides = {
     hollowWorld?: boolean;
     _maxWorldEdge?: number;
     _maxWorldHeight?: number;
+    /** Force cave topology (default: seed-driven regional / worm). */
+    caveStyle?: CaveStyle;
 };
 
 export type DerivedTerrainSettings = {
@@ -79,6 +83,14 @@ export type DerivedTerrainSettings = {
     isCompletelyFlat: boolean;
     elevationExponent: number;
     landBias: number;
+    /** Ridged multifractal lift on hills (surface detail). */
+    ridgeStrength: number;
+    caveStyle: CaveStyle;
+    bedrockLayerCount: number;
+    /** Do not carve caves in this many blocks below surface (solid crust). */
+    subsurfaceCrustDepth: number;
+    /** Deepslate underside pass thickness (columns). */
+    crustDeepslateDepth: number;
 };
 
 export function deriveWorldFromSeed(seed: string, overrides: DeriveWorldOverrides = {}): DerivedTerrainSettings {
@@ -129,7 +141,7 @@ export function deriveWorldFromSeed(seed: string, overrides: DeriveWorldOverride
     const hollowWorld =
         overrides.hollowWorld === true || (overrides.hollowWorld !== false && d("hollow") > 0.7);
     const oreRarity = 0.78 - d("ore") * 0.2;
-    const generateOres = d("oresOn") > 0.02;
+    const generateOres = d("oresOn") > 0.001;
 
     const seaLevelOffset = (d("sea") - 0.5) * 4 - 2;
     const baseSea = Math.floor(maxHeight * 0.42);
@@ -138,6 +150,13 @@ export function deriveWorldFromSeed(seed: string, overrides: DeriveWorldOverride
     const scale = 0.025 + d("scale") * 0.02;
     const terrainBlend = 0.25 + d("blend") * 0.35;
     const elevationExponent = 1.4 + d("elevExp") * 0.6;
+
+    const caveStyle: CaveStyle =
+        overrides.caveStyle ?? (d("worm") > 0.72 ? "worm" : "regional");
+    const ridgeStrength = 0.055 + d("ridge") * 0.09;
+    const bedrockLayerCount = 4;
+    const subsurfaceCrustDepth = 12 + Math.floor(d("crust") * 9);
+    const crustDeepslateDepth = 4;
 
     return {
         width,
@@ -176,6 +195,11 @@ export function deriveWorldFromSeed(seed: string, overrides: DeriveWorldOverride
         isCompletelyFlat: false,
         elevationExponent,
         landBias: 0.12 + d("landBias") * 0.1,
+        ridgeStrength,
+        caveStyle,
+        bedrockLayerCount,
+        subsurfaceCrustDepth,
+        crustDeepslateDepth,
     };
 }
 
