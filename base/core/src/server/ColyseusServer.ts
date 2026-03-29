@@ -40,6 +40,10 @@ export const createColyseusServer = (
     return defineServer({
         transport: new WebSocketTransport({
             server: httpServer,
+            // Default Colyseus WS ping is aggressive; long synchronous work (e.g. huge JSON saves) or a busy
+            // client main thread can miss pongs and get terminated — reconnect looks like a "new player".
+            pingInterval: 15_000,
+            pingMaxRetries: 8,
         }),
 
         rooms: {

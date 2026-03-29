@@ -126,6 +126,36 @@ export class VoxelWorld {
         const blockZ = Math.floor(z);
         return this.getBlock(blockX, blockY, blockZ) !== 0;
     }
+
+    /**
+     * Install one column-chunk from optimized map decode. Map load uses this instead of {@link setBlock} per voxel
+     * so we avoid enqueuing millions of pending deltas (the loader drains and discards them anyway).
+     */
+    public applyBulkDecodedChunk(chunkX: number, chunkZ: number, flat: number[]): void {
+        const chunk = this.getOrCreateChunk(chunkX, chunkZ);
+        const dst = chunk.blocks;
+        const n = Math.min(CHUNK_VOLUME, flat.length);
+        let high = -1;
+        let low = -1;
+        for (let i = 0; i < n; i++) {
+            const u = (flat[i] ?? 0) >>> 0;
+            dst[i] = u;
+            if (u !== 0) {
+                const y = (i / (CHUNK_SIZE * CHUNK_SIZE)) | 0;
+                if (y > high) {
+                    high = y;
+                }
+                if (low === -1 || y < low) {
+                    low = y;
+                }
+            }
+        }
+        for (let i = n; i < CHUNK_VOLUME; i++) {
+            dst[i] = 0;
+        }
+        chunk.highestEverBlockY = high;
+        chunk.lowestEverBlockY = low;
+    }
 }
 
 export const CHUNK_SIZE = 16;

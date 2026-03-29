@@ -1,0 +1,2 @@
+pnpm run dev:stop
+pnpm run dev

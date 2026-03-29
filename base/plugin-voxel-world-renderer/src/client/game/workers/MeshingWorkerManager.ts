@@ -1,4 +1,7 @@
+import { Logger } from "@hytopia.com/neo-core/shared/utils";
 import type { BlockFaceUvs } from "../resources/TextureAtlas";
+
+const logger = new Logger("MeshingWorker");
 import type {
     ChunkMeshResultResponse,
     ComputeChunkMeshRequest,
@@ -42,6 +45,13 @@ export class MeshingWorkerManager {
             }
 
             this.pendingResultsByChunk.set(msg.chunkIndex, msg);
+        };
+
+        this.worker.onerror = (ev) => {
+            logger.error(`Worker crashed or failed to load: ${ev.message ?? String(ev)}`);
+        };
+        this.worker.onmessageerror = (ev) => {
+            logger.error(`Worker message error (often OOM or oversized transfer): ${String(ev)}`);
         };
 
         this.worker.postMessage({

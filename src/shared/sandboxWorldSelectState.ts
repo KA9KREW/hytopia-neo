@@ -6,6 +6,9 @@ export const SANDBOX_SAVE_NOW_MESSAGE = "sandbox-world-select:save-now";
 export const SANDBOX_LOAD_SAVE_MESSAGE = "sandbox-world-select:load-save";
 export const SANDBOX_EXIT_TO_MENU_MESSAGE = "sandbox-world-select:exit-to-menu";
 export const SANDBOX_MENU_NOTIFY_MESSAGE = "sandbox-world-select:menu-notify";
+export const SANDBOX_GENERATE_SEED_MAP_MESSAGE = "sandbox-world-select:generate-seed-map";
+/** Server → client while building/writing a seed map (large worlds take minutes). */
+export const SANDBOX_SEED_GENERATION_PROGRESS_MESSAGE = "sandbox-world-select:seed-gen-progress";
 
 export class SandboxWorldSelectState extends PluginState {
     @type("boolean") worldReady = false;

@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+
+import { stopSpawnedProcess } from "./processTreeKill";
 import { watch, type FSWatcher } from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -60,17 +62,31 @@ async function stopServer(): Promise<void> {
     const processToStop = serverProcess;
     serverProcess = undefined;
 
-    await new Promise<void>(resolve => {
-        processToStop.once("close", () => resolve());
-        processToStop.kill("SIGTERM");
-    });
+    await stopSpawnedProcess(processToStop);
 }
 
 async function startServer(): Promise<void> {
+    const nodeOpts = process.env.NODE_OPTIONS?.trim() ?? "";
+    const heapOpt = "--max-old-space-size=8192";
+    const mergedNodeOpts = nodeOpts.includes("max-old-space-size")
+        ? nodeOpts
+        : nodeOpts
+          ? `${nodeOpts} ${heapOpt}`
+          : heapOpt;
+
+    const serverEnv = { ...process.env, NODE_OPTIONS: mergedNodeOpts };
+    if (serverEnv.VOXEL_STREAM_MAP_SKIP_MIN_Y_SCAN === undefined) {
+        serverEnv.VOXEL_STREAM_MAP_SKIP_MIN_Y_SCAN = "1";
+    }
+    if (serverEnv.VOXEL_STREAM_CHUNK_RADIUS === undefined) {
+        serverEnv.VOXEL_STREAM_CHUNK_RADIUS = "28";
+    }
+
     serverProcess = spawn("pnpm", ["run", "server:once"], {
         cwd: rootDir,
         stdio: "inherit",
         shell: true,
+        env: serverEnv,
     });
 
     serverProcess.on("error", err => {

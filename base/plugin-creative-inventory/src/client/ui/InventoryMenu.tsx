@@ -158,6 +158,17 @@ function getHotbarSlotAtFakeCursor() {
     return null;
 }
 
+/** So global E / Esc handlers do not steal keys while typing in menus (e.g. world create). */
+function isEditableFieldFocused(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) {
+        return false;
+    }
+    if (target.isContentEditable) {
+        return true;
+    }
+    return Boolean(target.closest("input, textarea, select, [contenteditable=\"true\"]"));
+}
+
 export default function InventoryMenu() {
     const { isOpen, blockIds, isDragging, dragBlockId } = useInventoryStore();
     const selectedHotbarSlot = useSelectedSlot();
@@ -172,6 +183,9 @@ export default function InventoryMenu() {
     useEffect(() => {
         const onKeyDown = (event: KeyboardEvent) => {
             if (event.repeat) return;
+            if (isEditableFieldFocused(event.target)) {
+                return;
+            }
             if (event.code === "KeyE") {
                 event.preventDefault();
                 toggleInventory();

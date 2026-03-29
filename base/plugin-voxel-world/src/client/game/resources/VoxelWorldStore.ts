@@ -121,6 +121,35 @@ export class VoxelWorldStore {
 
         const { chunkX, chunkZ, localX, localZ } = this.getChunkCoordsAndLocal(x, z);
         const chunk = this.getOrCreateChunk(chunkX, chunkZ);
+        this.writeBlockIntoChunk(chunk, chunkX, chunkZ, localX, localZ, y, id);
+    }
+
+    /**
+     * Server block delta: only applies if this column chunk is already loaded (streaming).
+     * Avoids allocating empty chunks for distant edits.
+     */
+    public applyRemoteBlockUpdateIfChunkLoaded(x: number, y: number, z: number, id: number): boolean {
+        if (y < 0 || y >= CHUNK_HEIGHT) {
+            return false;
+        }
+        const { chunkX, chunkZ, localX, localZ } = this.getChunkCoordsAndLocal(x, z);
+        const chunk = this.getChunk(chunkX, chunkZ);
+        if (!chunk) {
+            return false;
+        }
+        this.writeBlockIntoChunk(chunk, chunkX, chunkZ, localX, localZ, y, id);
+        return true;
+    }
+
+    private writeBlockIntoChunk(
+        chunk: Chunk,
+        chunkX: number,
+        chunkZ: number,
+        localX: number,
+        localZ: number,
+        y: number,
+        id: number,
+    ): void {
         const blockIndex = y * CHUNK_AREA + localZ * CHUNK_SIZE + localX;
         chunk.blocks[blockIndex] = id;
 
@@ -153,6 +182,14 @@ export class VoxelWorldStore {
         if (localZ === CHUNK_SIZE - 1) {
             this.markChunkSectionsDirtyThroughY(chunkX, chunkZ + 1, sectionIndex);
         }
+    }
+
+    public listLoadedChunkMeta(): { chunkIndex: number; x: number; z: number }[] {
+        return Object.values(this.chunks).map(c => ({
+            chunkIndex: this.getChunkIndex(c.x, c.z),
+            x: c.x,
+            z: c.z,
+        }));
     }
 
     public consumeDirtyChunkIndexes() {

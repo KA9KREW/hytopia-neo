@@ -111,6 +111,9 @@ importers:
       esbuild:
         specifier: ^0.27.4
         version: 0.27.4
+      tree-kill:
+        specifier: ^1.2.2
+        version: 1.2.2
       vite:
         specifier: ^7.3.1
         version: 7.3.1(@types/node@25.5.0)(jiti@2.6.1)(lightningcss@1.32.0)(tsx@4.21.0)
@@ -618,6 +621,12 @@ importers:
       '@hytopia.com/neo-core':
         specifier: workspace:*
         version: link:../core
+      stream-chain:
+        specifier: ^3.6.0
+        version: 3.6.0
+      stream-json:
+        specifier: ^2.0.0
+        version: 2.0.0
     devDependencies:
       '@types/node':
         specifier: ^25.5.0
@@ -2467,6 +2476,12 @@ packages:
     resolution: {integrity: sha512-DvEy55V3DB7uknRo+4iOGT5fP1slR8wQohVdknigZPMpMstaKJQWhwiYBACJE3Ul2pTnATihhBYnRhZQHGBiRw==}
     engines: {node: '>= 0.8'}
 
+  stream-chain@3.6.0:
+    resolution: {integrity: sha512-R3mevSjEWWiL+fQnGXrPeM81o6auCAzBgAc2fbD61SuoHbJ6by+udpVlSkMvcGOsLi+crIG+ocsAf+BO4HmA4w==}
+
+  stream-json@2.0.0:
+    resolution: {integrity: sha512-Yvp7K6a1A0dsEnM1CvbdanKaEdTMwF31H6dxjvHpBz7/FbwH4SBQWUGzk6x/tTvBTBxz0w3Xsel8KRndFaoEJA==}
+
   streamx@2.25.0:
     resolution: {integrity: sha512-0nQuG6jf1w+wddNEEXCF4nTg3LtufWINB5eFEN+5TNZW7KWJp6x87+JFL43vaAUPyCfH1wID+mNVyW6OHtFamg==}
 
@@ -2526,6 +2541,10 @@ packages:
   toidentifier@1.0.1:
     resolution: {integrity: sha512-o5sSPKEkg/DIQNmH43V0/uerLrpzVedkUh8tGNvaeXpfpuwjKenlSox/2O/BTlZUtEe+JG7s5YhEz608PlAHRA==}
     engines: {node: '>=0.6'}
+
+  tree-kill@1.2.2:
+    resolution: {integrity: sha512-L0Orpi8qGpRG//Nd+H90vFB+3iHnue1zSSGmNOOCh1GLJ7rUKVwV2HvijphGQS2UmhUZewS9VgvxYIdgr+fG1A==}
+    hasBin: true
 
   tslib@1.9.3:
     resolution: {integrity: sha512-4krF8scpejhaOgqzBEcGM7yDIEfi0/8+8zDRZhNZZ2kjmHJ4hv3zCbQWxoJGz1iw5U0Jl0nma13xzHXcncMavQ==}
@@ -4431,6 +4450,12 @@ snapshots:
 
   statuses@2.0.2: {}
 
+  stream-chain@3.6.0: {}
+
+  stream-json@2.0.0:
+    dependencies:
+      stream-chain: 3.6.0
+
   streamx@2.25.0:
     dependencies:
       events-universal: 1.0.1
@@ -4510,6 +4535,8 @@ snapshots:
       is-number: 7.0.0
 
   toidentifier@1.0.1: {}
+
+  tree-kill@1.2.2: {}
 
   tslib@1.9.3: {}
 

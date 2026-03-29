@@ -36,6 +36,8 @@ const DEFAULT_ERROR_TEXTURE_PATH = "blocks/error.png";
 
 const ASSETS_DIR = path.join(process.cwd(), "assets");
 const BLOCKS_DIR = path.join(ASSETS_DIR, "blocks");
+/** Seed maps and hand-authored textures (e.g. Minecraft-style ores) live here; URIs use `maps/blocks/…`. */
+const MAP_BLOCKS_DIR = path.join(ASSETS_DIR, "maps", "blocks");
 const GENERATED_DIR = path.join(ASSETS_DIR, "__generated", "voxel-world");
 const GENERATED_ATLAS_PATH = path.join(GENERATED_DIR, "atlas.png");
 const GENERATED_MANIFEST_PATH = path.join(GENERATED_DIR, "atlas.json");
@@ -102,12 +104,13 @@ export function generateTextureAtlas(logger: Logger) {
 }
 
 function collectTexturePaths() {
-    if (!existsSync(BLOCKS_DIR)) {
-        return [];
-    }
-
     const discovered: string[] = [];
-    collectTexturePathsRecursive(BLOCKS_DIR, "blocks", discovered);
+    if (existsSync(BLOCKS_DIR)) {
+        collectTexturePathsRecursive(BLOCKS_DIR, "blocks", discovered);
+    }
+    if (existsSync(MAP_BLOCKS_DIR)) {
+        collectTexturePathsRecursive(MAP_BLOCKS_DIR, "maps/blocks", discovered);
+    }
     return dedupePreserveOrder(discovered);
 }
 

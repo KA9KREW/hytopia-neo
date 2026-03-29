@@ -20,6 +20,14 @@ export default defineConfig({
       protocol: "wss",
       port: 8180,
     },
+    // Batched `pnpm` workspace builds touch many `base/*/dist` files in quick succession; without
+    // this, Vite can full-reload once per file and Colyseus reconnects every time (new session / "player N").
+    watch: {
+      awaitWriteFinish: {
+        stabilityThreshold: 450,
+        pollInterval: 100,
+      },
+    },
   },
   plugins: [
     viteSingleFile(),

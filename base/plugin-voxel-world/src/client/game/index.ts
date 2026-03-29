@@ -15,7 +15,9 @@ export default function VoxelWorldGame(runtime: ClientRuntime, state: VoxelWorld
 
     const store = new VoxelWorldStore();
     const blockTypes = new Map<number, BlockTypeInfo>();
-    const voxelWorld = new VoxelWorldClientInterfaceImpl(store, blockTypes);
+    const voxelWorld = new VoxelWorldClientInterfaceImpl(store, blockTypes, () =>
+        Boolean(state.chunkStreamingEnabled),
+    );
     runtime.addInterface("voxel-world", voxelWorld);
 
     hydrateBlockTypes(voxelWorld, state);

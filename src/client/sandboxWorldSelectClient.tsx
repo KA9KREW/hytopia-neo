@@ -3,12 +3,15 @@ import { ClientPlugin, type ClientRuntime } from "@hytopia.com/neo-core/client";
 import type { PluginState } from "@hytopia.com/neo-core/shared";
 import {
     SANDBOX_EXIT_TO_MENU_MESSAGE,
+    SANDBOX_GENERATE_SEED_MAP_MESSAGE,
     SANDBOX_LOAD_SAVE_MESSAGE,
     SANDBOX_MENU_NOTIFY_MESSAGE,
     SANDBOX_SAVE_NOW_MESSAGE,
+    SANDBOX_SEED_GENERATION_PROGRESS_MESSAGE,
     SANDBOX_WORLD_SELECT_MESSAGE,
     SandboxWorldSelectState,
 } from "../shared/sandboxWorldSelectState.ts";
+import { SandboxWorldEditorSeedPreview } from "./SandboxWorldEditorSeedPreview.tsx";
 
 const BUILTIN_MAP_ID = "__builtin__";
 
@@ -24,12 +27,530 @@ function mapDisplayName(mapId: string): string {
     return mapId;
 }
 
+/** CRA dev server for `hyworldeditor/world-editor` (`npm start` → port 3000). Override with VITE_WORLD_EDITOR_URL. */
+function getWorldEditorDevUrl(): string {
+    const fromEnv = import.meta.env.VITE_WORLD_EDITOR_URL?.trim();
+    return fromEnv && fromEnv.length > 0 ? fromEnv : "http://localhost:3000";
+}
+
 type ConnectionLike = {
     room: {
         onStateChange(cb: () => void): (() => void) | undefined;
         onMessage?(type: string, cb: (payload: unknown) => void): (() => void) | undefined;
     };
 };
+
+type CreateWorldTab = "seed" | "editor";
+
+type WorldSizePreset = "small" | "medium" | "large" | "experimental" | "custom";
+
+/** Preset X width, Z depth, Y height (blocks). Server clamps to SANDBOX_MAX_SEED_WORLD_BLOCKS / SANDBOX_MAX_SEED_BLOCK_HEIGHT. */
+const WORLD_PRESETS: Record<Exclude<WorldSizePreset, "custom">, { label: string; width: number; height: number; depth: number }> = {
+    small: { label: "Small", width: 300, height: 300, depth: 300 },
+    medium: { label: "Medium", width: 500, height: 128, depth: 500 },
+    large: { label: "Large", width: 750, height: 128, depth: 750 },
+    experimental: { label: "Experimental (thin shell)", width: 1000, height: 16, depth: 1000 },
+};
+
+const DEFAULT_MAX_HORIZ_CLIENT_HINT = 2048;
+const DEFAULT_MAX_HEIGHT_CLIENT_HINT = 512;
+
+function CreateWorldEditorModal(props: { open: boolean; onClose: () => void; runtime: ClientRuntime }) {
+    const { open, onClose, runtime } = props;
+    const connection = runtime.getInterface<ConnectionLike>("connection");
+    const room = connection?.room;
+
+    const [tab, setTab] = useState<CreateWorldTab>("seed");
+    const [mapNameInput, setMapNameInput] = useState("");
+    const [sizePreset, setSizePreset] = useState<WorldSizePreset>("medium");
+    /** Used when sizePreset === "custom" — width (X), height (Y), depth (Z) in blocks. */
+    const [worldXStr, setWorldXStr] = useState("500");
+    const [worldYStr, setWorldYStr] = useState("128");
+    const [worldZStr, setWorldZStr] = useState("500");
+    const [generating, setGenerating] = useState(false);
+    const [seedGenProgress, setSeedGenProgress] = useState<{ percent: number; detail: string } | null>(null);
+    const [copied, setCopied] = useState(false);
+    const url = getWorldEditorDevUrl();
+
+    useEffect(() => {
+        if (!open) {
+            setCopied(false);
+            setGenerating(false);
+            setSeedGenProgress(null);
+        }
+    }, [open]);
+
+    useEffect(() => {
+        if (!generating) {
+            return;
+        }
+        const t = window.setTimeout(() => {
+            setGenerating(false);
+            setSeedGenProgress(null);
+        }, 3_600_000);
+        return () => window.clearTimeout(t);
+    }, [generating]);
+
+    useEffect(() => {
+        if (!open || !room?.onMessage) {
+            return;
+        }
+        const offProgress = room.onMessage(SANDBOX_SEED_GENERATION_PROGRESS_MESSAGE, (payload: unknown) => {
+            const o = payload && typeof payload === "object" && payload !== null ? payload as Record<string, unknown> : null;
+            const percent = typeof o?.percent === "number" ? Math.round(o.percent) : 0;
+            const detail = typeof o?.detail === "string" ? o.detail : "";
+            setSeedGenProgress({ percent, detail });
+        });
+        const offDone = room.onMessage(SANDBOX_MENU_NOTIFY_MESSAGE, (payload: unknown) => {
+            const o = payload && typeof payload === "object" && payload !== null ? payload as Record<string, unknown> : null;
+            if (o?.seedGenerationComplete === true || o?.seedGenerationFail === true) {
+                setGenerating(false);
+                setSeedGenProgress(null);
+            }
+        });
+        return () => {
+            offProgress?.();
+            offDone?.();
+        };
+    }, [open, room]);
+
+    useEffect(() => {
+        if (!open) {
+            return;
+        }
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === "Escape") {
+                e.preventDefault();
+                onClose();
+            }
+        };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, [open, onClose]);
+
+    const copyUrl = useCallback(async () => {
+        try {
+            await navigator.clipboard.writeText(url);
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 2000);
+        } catch {
+            setCopied(false);
+        }
+    }, [url]);
+
+    const openEditor = useCallback(() => {
+        window.open(url, "_blank", "noopener,noreferrer");
+    }, [url]);
+
+    const terrainSeed = mapNameInput.trim();
+    const nameValid = terrainSeed.length > 0;
+
+    const resolvedSize = (() => {
+        if (sizePreset !== "custom") {
+            const p = WORLD_PRESETS[sizePreset];
+            return { worldWidth: p.width, worldHeight: p.height, worldDepth: p.depth, valid: true };
+        }
+        const w = Math.floor(Number(worldXStr.trim()));
+        const h = Math.floor(Number(worldYStr.trim()));
+        const d = Math.floor(Number(worldZStr.trim()));
+        if (!Number.isFinite(w) || !Number.isFinite(h) || !Number.isFinite(d)) {
+            return { worldWidth: 0, worldHeight: 0, worldDepth: 0, valid: false };
+        }
+        const valid = w >= 16 && d >= 16 && h >= 16;
+        return { worldWidth: w, worldHeight: h, worldDepth: d, valid };
+    })();
+
+    const canGenerate = nameValid && resolvedSize.valid;
+
+    const onGenerateSeedMap = useCallback(() => {
+        if (generating || !mapNameInput.trim()) {
+            return;
+        }
+        let worldWidth: number;
+        let worldHeight: number;
+        let worldDepth: number;
+        if (sizePreset !== "custom") {
+            const p = WORLD_PRESETS[sizePreset];
+            worldWidth = p.width;
+            worldHeight = p.height;
+            worldDepth = p.depth;
+        }
+        else {
+            worldWidth = Math.floor(Number(worldXStr.trim()));
+            worldHeight = Math.floor(Number(worldYStr.trim()));
+            worldDepth = Math.floor(Number(worldZStr.trim()));
+            if (
+                !Number.isFinite(worldWidth) ||
+                !Number.isFinite(worldHeight) ||
+                !Number.isFinite(worldDepth) ||
+                worldWidth < 16 ||
+                worldDepth < 16 ||
+                worldHeight < 16
+            ) {
+                return;
+            }
+        }
+        const seed = mapNameInput.trim();
+        setGenerating(true);
+        setSeedGenProgress({ percent: 0, detail: "Sending request…" });
+        runtime.sendMessage(SANDBOX_GENERATE_SEED_MAP_MESSAGE, {
+            seed,
+            mapName: seed,
+            worldWidth,
+            worldHeight,
+            worldDepth,
+        });
+    }, [generating, mapNameInput, runtime, sizePreset, worldXStr, worldYStr, worldZStr]);
+
+    if (!open) {
+        return null;
+    }
+
+    const panelStyle: CSSProperties = {
+        width: "min(500px, 100%)",
+        maxHeight: "min(580px, 92vh)",
+        overflowY: "auto",
+        padding: "22px 24px 24px",
+        background: "rgba(0,0,0,0.92)",
+        border: "4px solid #2a2a2a",
+        boxShadow: "inset 3px 3px 0 #5a5a5a, inset -3px -3px 0 #0a0a0a, 8px 8px 0 rgba(0,0,0,0.45)",
+        color: "#e0e0e0",
+        fontFamily: '"Courier New", Courier, ui-monospace, monospace',
+    };
+
+    const btnRow: CSSProperties = {
+        display: "flex",
+        flexWrap: "wrap",
+        gap: 10,
+        marginTop: 18,
+    };
+
+    const tabBtn = (active: boolean): CSSProperties => ({
+        flex: 1,
+        padding: "8px 10px",
+        fontFamily: "inherit",
+        fontSize: 12,
+        fontWeight: "bold",
+        cursor: "pointer",
+        border: "2px solid",
+        borderColor: active ? "#7ddbff" : "#444",
+        background: active ? "rgba(125,219,255,0.2)" : "rgba(255,255,255,0.06)",
+        color: active ? "#bff" : "#aaa",
+    });
+
+    const inputStyle: CSSProperties = {
+        width: "100%",
+        boxSizing: "border-box",
+        marginTop: 6,
+        padding: "8px 10px",
+        fontFamily: "inherit",
+        fontSize: 13,
+        background: "#1a1a1a",
+        border: "2px solid #444",
+        color: "#eee",
+    };
+
+    return (
+        <div
+            style={{
+                position: "fixed",
+                inset: 0,
+                zIndex: 50001,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: 20,
+                background: "rgba(0,0,0,0.65)",
+                pointerEvents: "auto",
+            }}
+            onClick={e => {
+                if (e.target === e.currentTarget) {
+                    onClose();
+                }
+            }}
+        >
+            <div style={panelStyle} onClick={e => e.stopPropagation()}>
+                <h2
+                    style={{
+                        margin: "0 0 12px",
+                        fontSize: 18,
+                        color: "#7ddbff",
+                        textShadow: "2px 2px 0 #1a3a50",
+                    }}
+                >
+                    Create world
+                </h2>
+                <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
+                    <button type="button" style={tabBtn(tab === "seed")} onClick={() => setTab("seed")}>
+                        From seed (in game)
+                    </button>
+                    <button type="button" style={tabBtn(tab === "editor")} onClick={() => setTab("editor")}>
+                        External editor
+                    </button>
+                </div>
+
+                {tab === "seed" ? (
+                    <>
+                        <p style={{ margin: "0 0 10px", fontSize: 12, color: "#bbb", lineHeight: 1.55 }}>
+                            Full <strong style={{ color: "#fff" }}>HYTOPIA World Editor</strong> terrain pipeline (heightmap,
+                            biomes, water, caves, ores, trees) on the server. Saved under{" "}
+                            <code style={{ color: "#fff" }}>assets/maps/</code>.{" "}
+                            <strong style={{ color: "#aaa" }}>Experimental (thin)</strong> still uses on-demand columns only.
+                        </p>
+                        <p style={{ margin: "0 0 12px", fontSize: 11, color: "#9a9", lineHeight: 1.5 }}>
+                            <strong style={{ color: "#ccc" }}>Map name</strong> is the terrain seed.{" "}
+                            <strong style={{ color: "#ccc" }}>World size</strong> is in blocks: X/Z = ground width/depth (map
+                            centered on origin), Y = height (block columns run 0 … Y−1). Larger maps take longer to generate.
+                            Server default max ≈{DEFAULT_MAX_HORIZ_CLIENT_HINT}×{DEFAULT_MAX_HORIZ_CLIENT_HINT} horizontal and Y
+                            ≤{DEFAULT_MAX_HEIGHT_CLIENT_HINT} — tune with{" "}
+                            <code style={{ color: "#aaf" }}>SANDBOX_MAX_SEED_WORLD_BLOCKS</code> and{" "}
+                            <code style={{ color: "#aaf" }}>SANDBOX_MAX_SEED_BLOCK_HEIGHT</code>.
+                        </p>
+                        <label style={{ fontSize: 11, color: "#888", display: "block", marginTop: 4 }}>
+                            Map name (terrain seed &amp; file name — required)
+                            <input
+                                type="text"
+                                value={mapNameInput}
+                                onChange={e => setMapNameInput(e.target.value)}
+                                placeholder="e.g. my-realm"
+                                style={inputStyle}
+                                autoComplete="off"
+                            />
+                        </label>
+                        {terrainSeed ? (
+                            <SandboxWorldEditorSeedPreview
+                                seed={terrainSeed}
+                                widthBlocks={resolvedSize.valid ? resolvedSize.worldWidth : 120}
+                                depthBlocks={resolvedSize.valid ? resolvedSize.worldDepth : 120}
+                                heightBlocks={resolvedSize.valid ? resolvedSize.worldHeight : 64}
+                            />
+                        ) : null}
+                        <div style={{ marginTop: 12 }}>
+                            <span style={{ fontSize: 11, color: "#888", display: "block", marginBottom: 8 }}>
+                                World size
+                            </span>
+                            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                                {(["small", "medium", "large", "experimental"] as const).map(key => {
+                                    const p = WORLD_PRESETS[key];
+                                    const active = sizePreset === key;
+                                    return (
+                                        <button
+                                            key={key}
+                                            type="button"
+                                            onClick={() => {
+                                                setSizePreset(key);
+                                                setWorldXStr(String(p.width));
+                                                setWorldYStr(String(p.height));
+                                                setWorldZStr(String(p.depth));
+                                            }}
+                                            style={{
+                                                padding: "10px 12px",
+                                                fontFamily: "inherit",
+                                                fontSize: 13,
+                                                fontWeight: "bold",
+                                                textAlign: "left",
+                                                cursor: "pointer",
+                                                border: "2px solid",
+                                                borderColor: active ? "#7ddbff" : "#555",
+                                                background: active ? "rgba(125,219,255,0.18)" : "rgba(255,255,255,0.06)",
+                                                color: active ? "#dff" : "#ccc",
+                                            }}
+                                        >
+                                            {p.label}: {p.width} × {p.depth} × {p.height} blocks
+                                            <span style={{ display: "block", fontSize: 10, fontWeight: "normal", color: "#888", marginTop: 2 }}>
+                                                {p.width} wide, {p.depth} deep, {p.height} tall
+                                            </span>
+                                        </button>
+                                    );
+                                })}
+                                <button
+                                    type="button"
+                                    onClick={() => setSizePreset("custom")}
+                                    style={{
+                                        padding: "8px 12px",
+                                        fontFamily: "inherit",
+                                        fontSize: 12,
+                                        cursor: "pointer",
+                                        border: "2px solid",
+                                        borderColor: sizePreset === "custom" ? "#7ddbff" : "#555",
+                                        background: sizePreset === "custom" ? "rgba(125,219,255,0.12)" : "rgba(255,255,255,0.04)",
+                                        color: sizePreset === "custom" ? "#bff" : "#999",
+                                    }}
+                                >
+                                    Custom (X · Y · Z blocks)
+                                </button>
+                            </div>
+                            {sizePreset === "custom" ? (
+                                <div
+                                    style={{
+                                        display: "grid",
+                                        gridTemplateColumns: "1fr 1fr 1fr",
+                                        gap: 8,
+                                        marginTop: 10,
+                                    }}
+                                >
+                                    {(
+                                        [
+                                            ["X width", worldXStr, setWorldXStr],
+                                            ["Y height", worldYStr, setWorldYStr],
+                                            ["Z depth", worldZStr, setWorldZStr],
+                                        ] as const
+                                    ).map(([label, value, setVal]) => (
+                                        <label key={label} style={{ fontSize: 10, color: "#777", display: "block" }}>
+                                            {label}
+                                            <input
+                                                type="text"
+                                                inputMode="numeric"
+                                                value={value}
+                                                onChange={e => setVal(e.target.value)}
+                                                placeholder="16+"
+                                                style={{ ...inputStyle, marginTop: 4 }}
+                                                autoComplete="off"
+                                            />
+                                        </label>
+                                    ))}
+                                </div>
+                            ) : null}
+                        </div>
+                        <div style={btnRow}>
+                            <button
+                                type="button"
+                                disabled={generating || !canGenerate}
+                                onClick={onGenerateSeedMap}
+                                style={{
+                                    padding: "10px 18px",
+                                    fontFamily: "inherit",
+                                    fontSize: 14,
+                                    fontWeight: "bold",
+                                    cursor: generating || !canGenerate ? "not-allowed" : "pointer",
+                                    color: "#102028",
+                                    background: generating || !canGenerate ? "#555" : "#7ddbff",
+                                    border: "3px solid #3a9cbd",
+                                    boxShadow: generating || !canGenerate ? "none" : "inset -2px -2px 0 #3a9cbd, inset 2px 2px 0 #bff",
+                                }}
+                            >
+                                {generating ? "Generating…" : "Generate & save map"}
+                            </button>
+                            <button type="button" onClick={onClose} style={{
+                                padding: "10px 16px",
+                                fontFamily: "inherit",
+                                fontSize: 13,
+                                cursor: "pointer",
+                                color: "#e8e8e8",
+                                background: "rgba(255,255,255,0.06)",
+                                border: "2px solid #444",
+                            }}
+                            >
+                                Back
+                            </button>
+                        </div>
+                        {generating && seedGenProgress ? (
+                            <div style={{ marginTop: 14, padding: "10px 12px", background: "rgba(30,50,70,0.5)", border: "2px solid #3a6a8a" }}>
+                                <div style={{ fontSize: 13, fontWeight: "bold", color: "#9df" }}>
+                                    {seedGenProgress.percent}% — {seedGenProgress.detail}
+                                </div>
+                                <div style={{ marginTop: 6, height: 8, background: "#1a1a1a", border: "1px solid #444" }}>
+                                    <div
+                                        style={{
+                                            width: `${Math.min(100, Math.max(0, seedGenProgress.percent))}%`,
+                                            height: "100%",
+                                            background: "linear-gradient(90deg, #2a8a8a, #7ddbff)",
+                                            transition: "width 0.25s ease-out",
+                                        }}
+                                    />
+                                </div>
+                                <p style={{ margin: "8px 0 0", fontSize: 10, color: "#888", lineHeight: 1.45 }}>
+                                    {sizePreset === "experimental"
+                                        ? "Experimental thin worlds only store the seed and bounds — creation should finish almost immediately; terrain is built on the server near players as they play."
+                                        : "Big worlds can take many minutes. The server is still working if this percentage moves. Do not close the game unless you want to cancel."}
+                                </p>
+                            </div>
+                        ) : null}
+                    </>
+                ) : (
+                    <>
+                        <p style={{ margin: "0 0 12px", fontSize: 12, color: "#bbb", lineHeight: 1.55 }}>
+                            Full <strong style={{ color: "#fff" }}>HYTOPIA World Editor</strong> in{" "}
+                            <code style={{ color: "#9f9" }}>hyworldeditor/world-editor</code> for hand sculpting,
+                            entities, and exports. Save JSON into <code style={{ color: "#fff" }}>assets/maps/</code>.
+                        </p>
+                        <pre
+                            style={{
+                                margin: "0 0 14px",
+                                padding: "10px 12px",
+                                fontSize: 11,
+                                lineHeight: 1.45,
+                                background: "#1a1a1a",
+                                border: "2px solid #444",
+                                color: "#cfc",
+                                overflowX: "auto",
+                            }}
+                        >
+                            cd hyworldeditor/world-editor{"\n"}
+                            npm install{"\n"}
+                            npm start
+                        </pre>
+                        <p style={{ margin: "0 0 6px", fontSize: 11, color: "#888" }}>
+                            <code style={{ color: "#ff9", wordBreak: "break-all" }}>{url}</code>
+                        </p>
+                        {copied ? (
+                            <p style={{ margin: "8px 0 0", fontSize: 12, color: "#7f7" }}>URL copied.</p>
+                        ) : null}
+                        <div style={btnRow}>
+                            <button
+                                type="button"
+                                onClick={openEditor}
+                                style={{
+                                    padding: "10px 18px",
+                                    fontFamily: "inherit",
+                                    fontSize: 14,
+                                    fontWeight: "bold",
+                                    cursor: "pointer",
+                                    color: "#102028",
+                                    background: "#7ddbff",
+                                    border: "3px solid #3a9cbd",
+                                    boxShadow: "inset -2px -2px 0 #3a9cbd, inset 2px 2px 0 #bff",
+                                }}
+                            >
+                                Open World Editor
+                            </button>
+                            <button
+                                type="button"
+                                onClick={copyUrl}
+                                style={{
+                                    padding: "10px 16px",
+                                    fontFamily: "inherit",
+                                    fontSize: 13,
+                                    cursor: "pointer",
+                                    color: "#e8e8e8",
+                                    background: "rgba(255,255,255,0.1)",
+                                    border: "2px solid #555",
+                                }}
+                            >
+                                Copy URL
+                            </button>
+                            <button
+                                type="button"
+                                onClick={onClose}
+                                style={{
+                                    padding: "10px 16px",
+                                    fontFamily: "inherit",
+                                    fontSize: 13,
+                                    cursor: "pointer",
+                                    color: "#e8e8e8",
+                                    background: "rgba(255,255,255,0.06)",
+                                    border: "2px solid #444",
+                                }}
+                            >
+                                Back
+                            </button>
+                        </div>
+                    </>
+                )}
+            </div>
+        </div>
+    );
+}
 
 const dirtStyle: CSSProperties = {
     position: "fixed",
@@ -54,6 +575,8 @@ function WorldSelectOverlay(props: { runtime: ClientRuntime; selectState: Sandbo
     const [, bump] = useState(0);
     const [selectedIndex, setSelectedIndex] = useState(0);
     const [localLoadPending, setLocalLoadPending] = useState(false);
+    const [createWorldOpen, setCreateWorldOpen] = useState(false);
+    const closeCreateWorld = useCallback(() => setCreateWorldOpen(false), []);
 
     const connection = runtime.getInterface<ConnectionLike>("connection");
     const room = connection?.room;
@@ -365,11 +888,34 @@ function WorldSelectOverlay(props: { runtime: ClientRuntime; selectState: Sandbo
                     >
                         {loading ? "Loading…" : "Play selected world"}
                     </button>
+                    <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => {
+                            exitPointerLockIfActive();
+                            setCreateWorldOpen(true);
+                        }}
+                        style={{
+                            padding: "10px 18px",
+                            fontFamily: "inherit",
+                            fontSize: 14,
+                            fontWeight: "bold",
+                            cursor: loading ? "not-allowed" : "pointer",
+                            color: "#102028",
+                            background: loading ? "#555" : "#7ddbff",
+                            border: "3px solid",
+                            borderColor: loading ? "#444" : "#3a9cbd",
+                            boxShadow: loading ? "none" : "inset -2px -2px 0 #3a9cbd, inset 2px 2px 0 #bff",
+                        }}
+                    >
+                        Create world
+                    </button>
                     <span style={{ fontSize: 11, color: "#888", flex: "1 1 140px" }}>
                         {loading ? "Please wait…" : "↑ ↓ to move · Enter to play"}
                     </span>
                 </div>
             </div>
+            <CreateWorldEditorModal open={createWorldOpen} onClose={closeCreateWorld} runtime={runtime} />
         </div>
     );
 }

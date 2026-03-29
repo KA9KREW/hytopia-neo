@@ -29,14 +29,26 @@ const IN_WATER_HORIZONTAL_MULT = 0.52;
 
 /** Below this (or above MAX_SAFE_CAMERA_Y), relocate above ground — avoids infinite void fall before chunks load or from bad saves. */
 const MIN_SAFE_CAMERA_Y = -48;
+/** When chunk streaming is on, wait longer before rescuing so columns can arrive (reduces false trips to spawn). */
+const MIN_SAFE_CAMERA_Y_STREAMING = -112;
 const MAX_SAFE_CAMERA_Y = 320;
+/** Always rescue below this, even during cooldown (prevents endless free-fall). */
+const RESCUE_HARD_FLOOR_Y = -256;
+/** After a rescue, ignore soft-min rescues briefly so a bad placement does not hammer trySetAt / origin every frame. */
+const RESCUE_COOLDOWN_MS = 2500;
 const SURFACE_SEARCH_RADIUS_BLOCKS = 96;
 const SURFACE_SEARCH_STEP = 6;
+/** Must match voxel column chunk width (see VoxelWorldStore). */
+const COLUMN_CHUNK_SIZE = 16;
+/** When streaming, try this many nearest loaded chunks before sky-fallback at origin. */
+const RESCUE_MAX_LOADED_CHUNKS_TO_SAMPLE = 48;
 
 function rescueCameraAboveTerrain(
     camera: PerspectiveCamera,
     voxelWorld: VoxelWorldClientInterface,
     physics: PlayerPhysicsState,
+    lastGroundedGx: number | null,
+    lastGroundedGz: number | null,
 ): void {
     const gx = Math.floor(camera.position.x);
     const gz = Math.floor(camera.position.z);
@@ -58,6 +70,16 @@ function rescueCameraAboveTerrain(
         return;
     }
 
+    if (
+        lastGroundedGx != null &&
+        lastGroundedGz != null &&
+        (lastGroundedGx !== gx || lastGroundedGz !== gz)
+    ) {
+        if (trySetAt(lastGroundedGx, lastGroundedGz)) {
+            return;
+        }
+    }
+
     for (let r = SURFACE_SEARCH_STEP; r <= SURFACE_SEARCH_RADIUS_BLOCKS; r += SURFACE_SEARCH_STEP) {
         const steps = Math.max(8, Math.ceil((2 * Math.PI * r) / SURFACE_SEARCH_STEP));
         for (let i = 0; i < steps; i++) {
@@ -66,6 +88,31 @@ function rescueCameraAboveTerrain(
             const wz = gz + Math.round(Math.sin(angle) * r);
             if (trySetAt(wx, wz)) {
                 return;
+            }
+        }
+    }
+
+    if (voxelWorld.isChunkStreamingActive()) {
+        const loaded = voxelWorld.listLoadedChunksForStreaming();
+        if (loaded.length > 0) {
+            const scored = loaded.map((c) => {
+                const cx = c.x * COLUMN_CHUNK_SIZE + COLUMN_CHUNK_SIZE / 2;
+                const cz = c.z * COLUMN_CHUNK_SIZE + COLUMN_CHUNK_SIZE / 2;
+                const d = Math.max(Math.abs(cx - gx), Math.abs(cz - gz));
+                return { c, d };
+            });
+            scored.sort((a, b) => a.d - b.d);
+            const sampleLocal = [8, 3, 13];
+            for (const { c } of scored.slice(0, RESCUE_MAX_LOADED_CHUNKS_TO_SAMPLE)) {
+                const bx = c.x * COLUMN_CHUNK_SIZE;
+                const bz = c.z * COLUMN_CHUNK_SIZE;
+                for (const lx of sampleLocal) {
+                    for (const lz of sampleLocal) {
+                        if (trySetAt(bx + lx, bz + lz)) {
+                            return;
+                        }
+                    }
+                }
             }
         }
     }
@@ -140,6 +187,9 @@ export function createPlayerMovementSystem(
     let sprinting = false;
     const baseFov = camera.fov;
     let currentFov = baseFov;
+    let lastGroundedGx: number | null = null;
+    let lastGroundedGz: number | null = null;
+    let lastRescueAtMs = -Infinity;
 
     const forward = new THREE.Vector3();
     const right = new THREE.Vector3();
@@ -196,9 +246,25 @@ export function createPlayerMovementSystem(
 
     return (context: ClientSystemContext) => {
         const dt = context.deltaMs / 1000;
+        const now = performance.now();
 
-        if (!flying && (camera.position.y < MIN_SAFE_CAMERA_Y || camera.position.y > MAX_SAFE_CAMERA_Y)) {
-            rescueCameraAboveTerrain(camera, voxelWorld, physics);
+        if (!flying) {
+            const y = camera.position.y;
+            if (y > MAX_SAFE_CAMERA_Y) {
+                rescueCameraAboveTerrain(camera, voxelWorld, physics, lastGroundedGx, lastGroundedGz);
+                lastRescueAtMs = now;
+            }
+            else {
+                const streaming = voxelWorld.isChunkStreamingActive();
+                const softMin = streaming ? MIN_SAFE_CAMERA_Y_STREAMING : MIN_SAFE_CAMERA_Y;
+                const needRescue =
+                    y < RESCUE_HARD_FLOOR_Y ||
+                    (y < softMin && now - lastRescueAtMs >= RESCUE_COOLDOWN_MS);
+                if (needRescue) {
+                    rescueCameraAboveTerrain(camera, voxelWorld, physics, lastGroundedGx, lastGroundedGz);
+                    lastRescueAtMs = now;
+                }
+            }
         }
 
         camera.getWorldDirection(forward);
@@ -265,6 +331,11 @@ export function createPlayerMovementSystem(
         }
 
         moveAndCollide(camera.position, moveX, dy, moveZ, physics, isSolid);
+
+        if (!flying && physics.grounded) {
+            lastGroundedGx = Math.floor(camera.position.x);
+            lastGroundedGz = Math.floor(camera.position.z);
+        }
 
         const isSprintActive = sprinting && keysPressed.has("KeyW");
         const targetFov = isSprintActive ? baseFov + SPRINT_FOV_BOOST_DEGREES : baseFov;

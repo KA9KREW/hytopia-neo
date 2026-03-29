@@ -11,6 +11,14 @@
       "types": "./dist/server/index.d.ts",
       "default": "./dist/server/index.js"
     },
+    "./server/seedTerrainGenerator": {
+      "types": "./dist/server/seedTerrainGenerator.d.ts",
+      "default": "./dist/server/seedTerrainGenerator.js"
+    },
+    "./server/worldEditorGenerateFullMap": {
+      "types": "./dist/server/worldEditorGenerateFullMap.d.ts",
+      "default": "./dist/server/worldEditorGenerateFullMap.js"
+    },
     "./shared": {
       "types": "./dist/shared/index.d.ts",
       "default": "./dist/shared/index.js"
@@ -21,7 +29,9 @@
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "@hytopia.com/neo-core": "workspace:*"
+    "@hytopia.com/neo-core": "workspace:*",
+    "stream-chain": "^3.6.0",
+    "stream-json": "^2.0.0"
   },
   "devDependencies": {
     "@types/node": "^25.5.0",

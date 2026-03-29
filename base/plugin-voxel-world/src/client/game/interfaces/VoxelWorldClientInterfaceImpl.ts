@@ -4,10 +4,16 @@ import type { BlockTypeInfo, DirtyChunkSections, VoxelWorldClientInterface } fro
 export class VoxelWorldClientInterfaceImpl implements VoxelWorldClientInterface {
     private readonly store: VoxelWorldStore;
     private readonly blockTypes: Map<number, BlockTypeInfo>;
+    private readonly chunkStreamingActive: () => boolean;
 
-    public constructor(store: VoxelWorldStore, blockTypes: Map<number, BlockTypeInfo>) {
+    public constructor(
+        store: VoxelWorldStore,
+        blockTypes: Map<number, BlockTypeInfo>,
+        chunkStreamingActive: () => boolean = () => false,
+    ) {
         this.store = store;
         this.blockTypes = blockTypes;
+        this.chunkStreamingActive = chunkStreamingActive;
     }
 
     public getBlock(x: number, y: number, z: number): number {
@@ -67,5 +73,21 @@ export class VoxelWorldClientInterfaceImpl implements VoxelWorldClientInterface 
 
     public markAllLoadedChunksDirtyForMesh(): void {
         this.store.markAllLoadedChunksDirtyForMesh();
+    }
+
+    public isChunkStreamingActive(): boolean {
+        return this.chunkStreamingActive();
+    }
+
+    public unloadChunkAt(chunkX: number, chunkZ: number): void {
+        this.store.deleteChunk(chunkX, chunkZ);
+    }
+
+    public listLoadedChunksForStreaming(): readonly { chunkIndex: number; x: number; z: number }[] {
+        return this.store.listLoadedChunkMeta();
+    }
+
+    public applyRemoteBlockUpdateIfChunkLoaded(x: number, y: number, z: number, id: number): boolean {
+        return this.store.applyRemoteBlockUpdateIfChunkLoaded(x, y, z, id);
     }
 }

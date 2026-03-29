@@ -38,4 +38,13 @@ export interface VoxelWorldClientInterface {
     getChunkHeightmap(chunkIndex: number): number[] | undefined;
     /** After server replaces block types, marks all chunks dirty so the renderer remeshes. */
     markAllLoadedChunksDirtyForMesh(): void;
+
+    /** True when server uses a finite chunk window (see VoxelWorldState.chunkStreamingEnabled). */
+    isChunkStreamingActive(): boolean;
+    /** Drop a column chunk from client memory (streaming eviction). */
+    unloadChunkAt(chunkX: number, chunkZ: number): void;
+    /** Loaded column chunks for distance checks. */
+    listLoadedChunksForStreaming(): readonly { chunkIndex: number; x: number; z: number }[];
+    /** Apply server delta only if the chunk is loaded (no implicit create). */
+    applyRemoteBlockUpdateIfChunkLoaded(x: number, y: number, z: number, id: number): boolean;
 }

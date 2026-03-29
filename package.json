@@ -7,6 +7,8 @@
     "server": "./src/server/index.ts"
   },
   "scripts": {
+    "dev:stop": "tsx ./scripts/stop-dev.ts",
+    "predev": "pnpm run dev:stop",
     "dev": "tsx ./scripts/dev.ts",
     "client": "tsx ./scripts/dev-client.ts",
     "client:once": "vite --port 8180",
@@ -23,13 +25,13 @@
     "@hytopia.com/neo-plugin-auth": "workspace:*",
     "@hytopia.com/neo-plugin-block-interaction": "workspace:*",
     "@hytopia.com/neo-plugin-block-overlay": "workspace:*",
-    "@hytopia.com/neo-plugin-crosshair": "workspace:*",
     "@hytopia.com/neo-plugin-creative-inventory": "workspace:*",
+    "@hytopia.com/neo-plugin-crosshair": "workspace:*",
     "@hytopia.com/neo-plugin-gradient-skybox": "workspace:*",
     "@hytopia.com/neo-plugin-ingame-purchases": "workspace:*",
     "@hytopia.com/neo-plugin-movement": "workspace:*",
-    "@hytopia.com/neo-plugin-player-nameplates": "workspace:*",
     "@hytopia.com/neo-plugin-player-cosmetics": "workspace:*",
+    "@hytopia.com/neo-plugin-player-nameplates": "workspace:*",
     "@hytopia.com/neo-plugin-qr-code": "workspace:*",
     "@hytopia.com/neo-plugin-simple-fake-cursor": "workspace:*",
     "@hytopia.com/neo-plugin-simple-hotbar": "workspace:*",
@@ -57,6 +59,7 @@
     "@vitejs/plugin-react": "^5.2.0",
     "babel-plugin-react-compiler": "^1.0.0",
     "esbuild": "^0.27.4",
+    "tree-kill": "^1.2.2",
     "vite": "^7.3.1"
   }
 }

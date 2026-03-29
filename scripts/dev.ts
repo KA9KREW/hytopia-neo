@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import process from "node:process";
 
+import { stopSpawnedProcess } from "./processTreeKill";
+
 type Runner = {
     label: "client" | "server";
     child: ChildProcess;
@@ -45,18 +47,7 @@ async function shutdown(exitCode: number): Promise<void> {
 
     isShuttingDown = true;
 
-    await Promise.all(
-        runners.map(async runner => {
-            if (runner.child.killed) {
-                return;
-            }
-
-            await new Promise<void>(resolve => {
-                runner.child.once("close", () => resolve());
-                runner.child.kill("SIGTERM");
-            });
-        }),
-    );
+    await Promise.all(runners.map(runner => stopSpawnedProcess(runner.child)));
 
     process.exit(exitCode);
 }

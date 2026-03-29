@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+
+import { stopSpawnedProcess } from "./processTreeKill";
 import { watch, type FSWatcher } from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -10,6 +12,9 @@ const watchExtensions = new Set([".ts", ".tsx", ".mts", ".cts", ".json"]);
 
 let pluginQueueActive = false;
 const pluginBuildQueue = new Set<string>();
+/** Merge rapid fs.watch bursts (e.g. Windows) into one batched build + fewer Vite reloads. */
+let buildDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+const BUILD_DEBOUNCE_MS = 350;
 const watchers: FSWatcher[] = [];
 let viteProcess: ReturnType<typeof spawn> | undefined;
 
@@ -78,15 +83,20 @@ async function drainPluginQueue(): Promise<void> {
     pluginQueueActive = true;
 
     while (pluginBuildQueue.size > 0) {
-        const pluginName = pluginBuildQueue.values().next().value as string;
-        pluginBuildQueue.delete(pluginName);
+        const batch = Array.from(pluginBuildQueue);
+        pluginBuildQueue.clear();
 
         try {
-            console.log(`[client-dev] building base/${pluginName}`);
-            await runPnpm(["--filter", `./base/${pluginName}`, "build"], `build:${pluginName}`);
-            console.log(`[client-dev] built base/${pluginName}`);
+            const args = ["-r"];
+            for (const pluginName of batch) {
+                args.push("--filter", `./base/${pluginName}`);
+            }
+            args.push("build");
+            console.log(`[client-dev] building base packages (${batch.length}): ${batch.join(", ")}`);
+            await runPnpm(args, `build:${batch.join("+")}`);
+            console.log(`[client-dev] built base packages (${batch.length})`);
         } catch (err) {
-            console.error(`[client-dev] build failed for base/${pluginName}:`, err);
+            console.error(`[client-dev] build failed for batch:`, err);
         }
     }
 
@@ -95,7 +105,13 @@ async function drainPluginQueue(): Promise<void> {
 
 function queuePluginBuild(pluginName: string): void {
     pluginBuildQueue.add(pluginName);
-    void drainPluginQueue();
+    if (buildDebounceTimer !== null) {
+        clearTimeout(buildDebounceTimer);
+    }
+    buildDebounceTimer = setTimeout(() => {
+        buildDebounceTimer = null;
+        void drainPluginQueue();
+    }, BUILD_DEBOUNCE_MS);
 }
 
 function addWatcher(
@@ -126,10 +142,7 @@ async function stopClient(): Promise<void> {
     const processToStop = viteProcess;
     viteProcess = undefined;
 
-    await new Promise<void>(resolve => {
-        processToStop.once("close", () => resolve());
-        processToStop.kill("SIGTERM");
-    });
+    await stopSpawnedProcess(processToStop);
 }
 
 async function shutdown(exitCode = 0): Promise<void> {
