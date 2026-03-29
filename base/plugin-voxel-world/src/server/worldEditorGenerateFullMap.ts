@@ -49,6 +49,15 @@ function findBlockTypeIdStrict(list: SeedMapBlockType[], name: string): number {
     return hit?.id ?? 0;
 }
 
+/** Prefer exact name so `oak-log` never resolves via `.includes()` to `oak-log-stairs` / walls. */
+function findBlockTypeIdStrictOrLoose(list: SeedMapBlockType[], name: string): number {
+    const strict = findBlockTypeIdStrict(list, name);
+    if (strict > 0) {
+        return strict;
+    }
+    return findBlockTypeId(list, name);
+}
+
 function assertAllMergedOresInBlockTypes(blockTypes: SeedMapBlockType[]): void {
     const names = new Set(blockTypes.map(b => b.name));
     const missing = SANDBOX_MERGED_ORE_BLOCK_NAMES.filter(n => !names.has(n));
@@ -113,17 +122,17 @@ function buildEditorBlockTypesRecord(blockTypesList: SeedMapBlockType[]): Record
         "lava-stone": find("lava-stone"),
         "magma-block": find("magma-block"),
         "hay-block": find("hay-block"),
-        "oak-log": find("oak-log"),
-        "birch-log": find("birch-log"),
-        "spruce-log": find("spruce-log"),
-        "oak-leaves": find("oak-leaves"),
-        "birch-leaves": find("birch-leaves"),
-        "spruce-leaves": find("spruce-leaves"),
-        "dark-oak-leaves": find("dark-oak-leaves"),
-        "jungle-leaves": find("jungle-leaves"),
-        "cherry-leaves": find("cherry-leaves"),
-        "azalea-flowering-leaves": find("azalea-flowering-leaves"),
-        "azalea-leaves": find("azalea-leaves"),
+        "oak-log": findBlockTypeIdStrictOrLoose(blockTypesList, "oak-log"),
+        "birch-log": findBlockTypeIdStrictOrLoose(blockTypesList, "birch-log"),
+        "spruce-log": findBlockTypeIdStrictOrLoose(blockTypesList, "spruce-log"),
+        "oak-leaves": findBlockTypeIdStrictOrLoose(blockTypesList, "oak-leaves"),
+        "birch-leaves": findBlockTypeIdStrictOrLoose(blockTypesList, "birch-leaves"),
+        "spruce-leaves": findBlockTypeIdStrictOrLoose(blockTypesList, "spruce-leaves"),
+        "dark-oak-leaves": findBlockTypeIdStrictOrLoose(blockTypesList, "dark-oak-leaves"),
+        "jungle-leaves": findBlockTypeIdStrictOrLoose(blockTypesList, "jungle-leaves"),
+        "cherry-leaves": findBlockTypeIdStrictOrLoose(blockTypesList, "cherry-leaves"),
+        "azalea-flowering-leaves": findBlockTypeIdStrictOrLoose(blockTypesList, "azalea-flowering-leaves"),
+        "azalea-leaves": findBlockTypeIdStrictOrLoose(blockTypesList, "azalea-leaves"),
         coal: ore("coal-ore"),
         iron: ore("iron-ore"),
         gold: ore("gold-ore"),

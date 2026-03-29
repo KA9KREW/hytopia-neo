@@ -555,9 +555,13 @@ function buildMapCatalog(): string[] {
     const mapsDir = path.join(findProjectRoot(), "assets", "maps");
     if (existsSync(mapsDir)) {
         for (const name of readdirSync(mapsDir)) {
-            if (name.endsWith(".json")) {
-                ids.push(name.slice(0, -5));
+            if (!name.endsWith(".json")) {
+                continue;
             }
+            if (name.endsWith(".environment-features.json")) {
+                continue;
+            }
+            ids.push(name.slice(0, -5));
         }
     }
     ids.sort((a, b) => a.localeCompare(b));
@@ -808,11 +812,9 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
                             joinedRoom.broadcast(SANDBOX_ENVIRONMENT_FEATURES_MESSAGE, {
                                 features: lastEnvironmentFeatures,
                             });
-                            if (lastEnvironmentFeatures.length > 0) {
-                                logger.info(
-                                    `Environment features: ${lastEnvironmentFeatures.length} (sidecar or empty)`,
-                                );
-                            }
+                            logger.info(
+                                `Environment features for "${mapId}": ${lastEnvironmentFeatures.length} (sidecar ${environmentFeaturesSidecarPath(mapDiskPath)})`,
+                            );
                             void Promise.resolve().then(runSave);
                         }
                         catch (err) {

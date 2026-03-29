@@ -1,12 +1,56 @@
 import { spawn } from "node:child_process";
+import { readFileSync, existsSync, watch, type FSWatcher } from "node:fs";
+import path from "node:path";
 
 import { stopSpawnedProcess } from "./processTreeKill";
-import { watch, type FSWatcher } from "node:fs";
-import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+function viteDevHostFromEnvFiles(): string {
+    for (const name of [".env.development.local", ".env.development", ".env"]) {
+        const p = path.join(rootDir, name);
+        if (!existsSync(p)) {
+            continue;
+        }
+        try {
+            const text = readFileSync(p, "utf8");
+            for (const line of text.split(/\r?\n/)) {
+                const m = /^\s*HYTOPIA_DEV_HOST\s*=\s*(\S+)/.exec(line);
+                if (m && m[1]) {
+                    return m[1].replace(/^["']|["']$/g, "");
+                }
+            }
+        }
+        catch {
+            /* ignore */
+        }
+    }
+    return "local.hytopiahosting.com";
+}
+
+function gamePortFromEnvFiles(): string {
+    for (const name of [".env.development.local", ".env.development", ".env"]) {
+        const p = path.join(rootDir, name);
+        if (!existsSync(p)) {
+            continue;
+        }
+        try {
+            const text = readFileSync(p, "utf8");
+            for (const line of text.split(/\r?\n/)) {
+                const m = /^\s*VITE_COLYSEUS_PORT\s*=\s*(\S+)/.exec(line);
+                if (m && m[1]) {
+                    return m[1].replace(/^["']|["']$/g, "");
+                }
+            }
+        }
+        catch {
+            /* ignore */
+        }
+    }
+    return "8181";
+}
 const pluginsDir = path.join(rootDir, "base");
 const watchExtensions = new Set([".ts", ".tsx", ".mts", ".cts", ".json"]);
 
@@ -56,6 +100,13 @@ function shouldWatchFile(relativePath: string): boolean {
 }
 
 async function startClient(): Promise<void> {
+    const host = process.env.HYTOPIA_DEV_HOST ?? viteDevHostFromEnvFiles();
+    const gp = process.env.PORT?.trim() || process.env.VITE_COLYSEUS_PORT?.trim() || gamePortFromEnvFiles();
+    const url = `https://${host}:8180/?serverPort=${gp}`;
+    console.log("\n[client-dev] Open in browser (HTTPS; use this host, not localhost):");
+    console.log(`[client-dev]   ${url}`);
+    console.log("[client-dev] If the name does not resolve, add to hosts: 127.0.0.1 " + host + "\n");
+
     viteProcess = spawn("pnpm", ["run", "client:once"], {
         cwd: rootDir,
         stdio: "inherit",

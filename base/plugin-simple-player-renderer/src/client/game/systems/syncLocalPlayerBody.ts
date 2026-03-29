@@ -1,5 +1,5 @@
-import type { Group, Scene } from "three";
-import type { PerspectiveCamera } from "three";
+import { Group } from "three";
+import type { PerspectiveCamera, Scene } from "three";
 import { clone as cloneSkeleton } from "three/examples/jsm/utils/SkeletonUtils.js";
 import {
     localPlayerLogicalEyeRef,

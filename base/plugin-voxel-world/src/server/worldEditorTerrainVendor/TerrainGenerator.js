@@ -56,10 +56,24 @@ function getStoneBlock(blockTypes, y, rng) {
     return blockTypes[name] || blockTypes.stone;
 }
 
+/** Positive block IDs only — `0` is often air; `||` would wrongly fall back to stone for valid `0` or skip missing keys poorly. */
+function resolveTreeMaterialId(blockTypes, primaryKey, fallbackKey) {
+    const stoneId = blockTypes.stone;
+    let id = blockTypes[primaryKey];
+    if (typeof id === "number" && id > 0) {
+        return id;
+    }
+    id = blockTypes[fallbackKey];
+    if (typeof id === "number" && id > 0) {
+        return id;
+    }
+    return typeof stoneId === "number" && stoneId > 0 ? stoneId : 0;
+}
+
 function getTreeConfig(biome, blockTypes, rng) {
     const t = TREE_BY_BIOME[biome] || { log: "oak-log", leaf: "oak-leaves" };
-    const logId = blockTypes[t.log] || blockTypes["oak-log"] || blockTypes.stone;
-    const leafId = blockTypes[t.leaf] || blockTypes["oak-leaves"] || blockTypes.stone;
+    const logId = resolveTreeMaterialId(blockTypes, t.log, "oak-log");
+    const leafId = resolveTreeMaterialId(blockTypes, t.leaf, "oak-leaves");
     const probMap = { forest: 0.30, taiga: 0.28, plains: 0.08, savanna: 0.06, jungle: 0.35, swamp: 0.20, snowy_forest: 0.25, snowy_taiga: 0.28, snowy_plains: 0.05, poplar_forest: 0.25, cherry_grove: 0.22 };
     const prob = probMap[biome] ?? 0.20;
     const heightMap = { taiga: [6, 2], jungle: [7, 3], savanna: [5, 3], swamp: [4, 2], snowy_taiga: [6, 2], poplar_forest: [6, 3] };

@@ -26,7 +26,11 @@ import {
     registerSurvivalCombatFeedback,
 } from "./survivalCombatFeedback.ts";
 import { registerSurvivalLootMarkers } from "./survivalLootMarkers.ts";
-import { registerSurvivalDayzSkybox } from "./survivalSkybox.ts";
+import {
+    getLiveSurvivalDayPhase,
+    registerSurvivalDayzSkybox,
+    survivalDayTimeDebugRef,
+} from "./survivalSkybox.ts";
 import { registerSurvivalZombieMarkers } from "./survivalZombieMarkers.ts";
 
 const SURVIVAL_TOAST_EVENT = "survival-toast";
@@ -94,6 +98,118 @@ type MovementTeleport = {
 };
 
 const LOOT_HINT_RADIUS = 4.7;
+
+function formatDayPhaseClock(t: number): string {
+    const h = (t * 24) % 24;
+    const hh = Math.floor(h);
+    const mm = Math.floor((h - hh) * 60);
+    return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+}
+
+function SurvivalTimeDebugPanel() {
+    const [manual, setManual] = useState(false);
+    const [slider, setSlider] = useState(500);
+    const [liveT, setLiveT] = useState(0);
+
+    useEffect(() => {
+        return () => {
+            survivalDayTimeDebugRef.overridePhase = null;
+        };
+    }, []);
+
+    useEffect(() => {
+        if (manual) {
+            survivalDayTimeDebugRef.overridePhase = Math.min(1, Math.max(0, slider / 1000));
+        }
+        else {
+            survivalDayTimeDebugRef.overridePhase = null;
+        }
+    }, [manual, slider]);
+
+    useEffect(() => {
+        if (manual) {
+            return;
+        }
+        let id = 0;
+        const tick = () => {
+            setLiveT(getLiveSurvivalDayPhase());
+            id = requestAnimationFrame(tick);
+        };
+        id = requestAnimationFrame(tick);
+        return () => cancelAnimationFrame(id);
+    }, [manual]);
+
+    const rangeVal = manual ? slider : Math.round(liveT * 1000);
+    const phaseShown = rangeVal / 1000;
+
+    return (
+        <details
+            style={{
+                position: "fixed",
+                bottom: 14,
+                left: 12,
+                zIndex: 9000,
+                maxWidth: 280,
+                borderRadius: 8,
+                border: "1px solid rgba(255,200,120,0.25)",
+                background: "rgba(12,10,8,0.88)",
+                color: "#e8e0d4",
+                fontSize: 11,
+                padding: "8px 10px",
+                boxShadow: "0 6px 20px rgba(0,0,0,0.45)",
+            }}
+        >
+            <summary
+                style={{
+                    cursor: "pointer",
+                    fontWeight: 600,
+                    letterSpacing: "0.04em",
+                    listStyle: "none",
+                    userSelect: "none",
+                }}
+            >
+                Time (debug)
+            </summary>
+            <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <input
+                        type="checkbox"
+                        checked={manual}
+                        onChange={e => {
+                            const on = e.target.checked;
+                            if (on) {
+                                setSlider(Math.round(getLiveSurvivalDayPhase() * 1000));
+                            }
+                            setManual(on);
+                        }}
+                    />
+                    Manual (freeze cycle)
+                </label>
+                <div>
+                    <div style={{ marginBottom: 4, opacity: 0.85 }}>Day phase (midnight → noon → midnight)</div>
+                    <input
+                        type="range"
+                        min={0}
+                        max={1000}
+                        step={1}
+                        value={rangeVal}
+                        disabled={!manual}
+                        style={{ width: "100%", opacity: manual ? 1 : 0.7 }}
+                        onChange={e => {
+                            if (manual) {
+                                setSlider(Number(e.target.value));
+                            }
+                        }}
+                    />
+                </div>
+                <div style={{ fontVariantNumeric: "tabular-nums", opacity: 0.9 }}>
+                    ≈ clock {formatDayPhaseClock(phaseShown)}
+                    {!manual ? " · live" : ""}
+                </div>
+            </div>
+        </details>
+    );
+}
 
 /** Text legibility — bars use a smaller bump (see `track` height). */
 const HUD_TEXT = {
@@ -570,6 +686,7 @@ function SurvivalOverlay(props: { survivalState: SurvivalModeState; runtime: Cli
                     </button>
                 </div>
             ) : null}
+            {worldReady ? <SurvivalTimeDebugPanel /> : null}
             <SurvivalHud
                 worldReady={worldReady}
                 health={player.health}

@@ -16,6 +16,9 @@ let pluginQueueActive = false;
 let restartPending = false;
 const pluginBuildQueue = new Set<string>();
 const watchers: FSWatcher[] = [];
+/** Serialize server stop/start so two restarts never overlap (8181 EADDRINUSE on Windows). */
+let restartChain: Promise<void> = Promise.resolve();
+let srcRestartDebounce: ReturnType<typeof setTimeout> | undefined;
 
 function runPnpm(args: string[], label: string): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -100,15 +103,23 @@ async function startServer(): Promise<void> {
     });
 }
 
-async function restartServer(reason: string): Promise<void> {
+function enqueueServerRestart(reason: string): Promise<void> {
     if (pluginQueueActive) {
         restartPending = true;
-        return;
+        return Promise.resolve();
     }
 
-    console.log(`[dev] restarting server (${reason})`);
-    await stopServer();
-    await startServer();
+    const run = async (): Promise<void> => {
+        console.log(`[dev] restarting server (${reason})`);
+        await stopServer();
+        if (process.platform === "win32") {
+            await new Promise<void>(resolve => setTimeout(resolve, 350));
+        }
+        await startServer();
+    };
+
+    restartChain = restartChain.catch(() => {}).then(run);
+    return restartChain;
 }
 
 async function drainPluginQueue(): Promise<void> {
@@ -136,7 +147,7 @@ async function drainPluginQueue(): Promise<void> {
 
     if (builtPluginCount > 0 || restartPending) {
         restartPending = false;
-        await restartServer("plugin change");
+        await enqueueServerRestart("plugin change");
     }
 }
 
@@ -166,10 +177,15 @@ function addWatcher(
 }
 
 async function shutdown(exitCode = 0): Promise<void> {
+    if (srcRestartDebounce) {
+        clearTimeout(srcRestartDebounce);
+        srcRestartDebounce = undefined;
+    }
     for (const watcher of watchers) {
         watcher.close();
     }
 
+    await restartChain.catch(() => {});
     await stopServer();
     process.exit(exitCode);
 }
@@ -217,7 +233,13 @@ addWatcher(srcDir, relativePath => {
         return;
     }
 
-    void restartServer("server source change");
+    if (srcRestartDebounce) {
+        clearTimeout(srcRestartDebounce);
+    }
+    srcRestartDebounce = setTimeout(() => {
+        srcRestartDebounce = undefined;
+        void enqueueServerRestart("server source change");
+    }, 400);
 });
 
 console.log("[dev] watching base + server files");

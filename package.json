@@ -7,6 +7,7 @@
     "server": "./src/server/index.ts"
   },
   "scripts": {
+    "dev:hosts": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/ensure-dev-hosts.ps1",
     "dev:stop": "tsx ./scripts/stop-dev.ts",
     "predev": "pnpm run dev:stop",
     "dev": "tsx ./scripts/dev.ts",

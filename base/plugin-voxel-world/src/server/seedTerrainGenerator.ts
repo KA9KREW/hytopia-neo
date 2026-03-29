@@ -76,29 +76,36 @@ export type GenerateSeedTerrainOptions = {
 
 type ExtraBlockDef = {
     name: string;
+    /** Single file (`foo.png`) or multi-face base (`foo` → `blocks/foo/+x.png` in atlas). */
     file: string;
     isLiquid?: boolean;
     transparent?: boolean;
-    /** Ores ship under `assets/maps/blocks`; overworld tiles use `assets/blocks` (atlas `blocks/…`). */
+    /** Six-face folder under `assets/blocks` (see `TextureAtlas.getFaceUvs`). */
+    isMultiTexture?: boolean;
+    /**
+     * Atlas keys match `generateTextureAtlas`: files under `assets/blocks` → `blocks/…`,
+     * files under `assets/maps/blocks` → `maps/blocks/…`. Ores in this repo live next to other
+     * block PNGs, so use `blocks` (not `maps/blocks`) or UV lookup misses and faces show error.png.
+     */
     uriDir?: "maps/blocks" | "blocks";
 };
 
-/** Ores: `maps/blocks`. Liquids + biome topsoil variants: `blocks` (see `generateTextureAtlas` roots). */
+/** Ores use `blocks/…` URIs so they match atlas entries from `assets/blocks` (see mergeExtraBlockTypes). */
 const EXTRA_BLOCK_DEFS: readonly ExtraBlockDef[] = [
-    { name: "coal-ore", file: "coal-ore.png" },
-    { name: "iron-ore", file: "iron-ore.png" },
-    { name: "gold-ore", file: "gold-ore.png" },
-    { name: "diamond-ore", file: "diamond-ore.png" },
-    { name: "sapphire-ore", file: "sapphire-ore.png" },
-    { name: "emerald-ore", file: "emerald-ore.png" },
-    { name: "deepslate-coal-ore", file: "deepslate-coal-ore.png" },
-    { name: "deepslate-iron-ore", file: "deepslate-iron-ore.png" },
-    { name: "deepslate-gold-ore", file: "deepslate-gold-ore.png" },
-    { name: "deepslate-diamond-ore", file: "deepslate-diamond-ore.png" },
-    { name: "deepslate-sapphire-ore", file: "deepslate-sapphire-ore.png" },
-    { name: "deepslate-emerald-ore", file: "deepslate-emerald-ore.png" },
-    { name: "deepslate-ruby-ore", file: "deepslate-ruby-ore.png" },
-    { name: "ruby-ore", file: "ruby-ore.png" },
+    { name: "coal-ore", file: "coal-ore.png", uriDir: "blocks" },
+    { name: "iron-ore", file: "iron-ore.png", uriDir: "blocks" },
+    { name: "gold-ore", file: "gold-ore.png", uriDir: "blocks" },
+    { name: "diamond-ore", file: "diamond-ore.png", uriDir: "blocks" },
+    { name: "sapphire-ore", file: "sapphire-ore.png", uriDir: "blocks" },
+    { name: "emerald-ore", file: "emerald-ore.png", uriDir: "blocks" },
+    { name: "deepslate-coal-ore", file: "deepslate-coal-ore.png", uriDir: "blocks" },
+    { name: "deepslate-iron-ore", file: "deepslate-iron-ore.png", uriDir: "blocks" },
+    { name: "deepslate-gold-ore", file: "deepslate-gold-ore.png", uriDir: "blocks" },
+    { name: "deepslate-diamond-ore", file: "deepslate-diamond-ore.png", uriDir: "blocks" },
+    { name: "deepslate-sapphire-ore", file: "deepslate-sapphire-ore.png", uriDir: "blocks" },
+    { name: "deepslate-emerald-ore", file: "deepslate-emerald-ore.png", uriDir: "blocks" },
+    { name: "deepslate-ruby-ore", file: "deepslate-ruby-ore.png", uriDir: "blocks" },
+    { name: "ruby-ore", file: "ruby-ore.png", uriDir: "blocks" },
     { name: "mushroom-stem", file: "mushroom-stem.png", uriDir: "blocks" },
     { name: "brown-mushroom-block", file: "brown-mushroom-block.png", uriDir: "blocks" },
     { name: "red-mushroom-block", file: "red-mushroom-block.png", uriDir: "blocks" },
@@ -112,8 +119,19 @@ const EXTRA_BLOCK_DEFS: readonly ExtraBlockDef[] = [
     { name: "snow", file: "snow.png", uriDir: "blocks" },
     { name: "ice", file: "ice.png", transparent: true, uriDir: "blocks" },
     { name: "gravel", file: "gravel.png", uriDir: "blocks" },
-    { name: "sandstone", file: "sandstone.png", uriDir: "blocks" },
+    /** Atlas has `blocks/sandstone/+x.png` … `+z.png` only (no flat `sandstone.png`). */
+    { name: "sandstone", file: "sandstone", uriDir: "blocks", isMultiTexture: true },
     { name: "sand-light", file: "sand-light.png", uriDir: "blocks" },
+    /** World Editor trees fall back to `stone` when log/leaf IDs are 0 / missing — ensure types + atlas paths exist. */
+    { name: "oak-log", file: "oak-log", uriDir: "blocks", isMultiTexture: true },
+    { name: "spruce-log", file: "spruce-log", uriDir: "blocks", isMultiTexture: true },
+    { name: "birch-log", file: "birch-log", uriDir: "blocks", isMultiTexture: true },
+    { name: "oak-leaves", file: "oak-leaves.png", uriDir: "blocks", transparent: true },
+    { name: "spruce-leaves", file: "spruce-leaves.png", uriDir: "blocks", transparent: true },
+    { name: "birch-leaves", file: "birch-leaves.png", uriDir: "blocks", transparent: true },
+    { name: "dark-oak-leaves", file: "dark-oak-leaves.png", uriDir: "blocks", transparent: true },
+    { name: "jungle-leaves", file: "jungle-leaves.png", uriDir: "blocks", transparent: true },
+    { name: "cherry-leaves", file: "cherry-leaves.png", uriDir: "blocks", transparent: true },
     { name: "mossy-cobblestone", file: "mossy-cobblestone.png", uriDir: "blocks" },
 ];
 
@@ -128,7 +146,7 @@ export function mergeExtraBlockTypes(blockTypes: SeedMapBlockType[]): SeedMapBlo
     let maxId = blockTypes.reduce((m, b) => Math.max(m, b.id), 0);
 
     for (const def of EXTRA_BLOCK_DEFS) {
-        const uri = `${def.uriDir ?? "maps/blocks"}/${def.file}`;
+        const uri = `${def.uriDir ?? "blocks"}/${def.file}`;
         const existing = byName.get(def.name);
         if (existing) {
             /** Ores/liquids: force atlas-safe paths. Keep existing `blocks/…` for types already correct. */
@@ -139,6 +157,9 @@ export function mergeExtraBlockTypes(blockTypes: SeedMapBlockType[]): SeedMapBlo
             if (def.transparent !== undefined) {
                 existing.transparent = def.transparent;
             }
+            if (def.isMultiTexture !== undefined) {
+                existing.isMultiTexture = def.isMultiTexture;
+            }
             continue;
         }
         maxId += 1;
@@ -147,7 +168,7 @@ export function mergeExtraBlockTypes(blockTypes: SeedMapBlockType[]): SeedMapBlo
             name: def.name,
             textureUri: uri,
             isCustom: false,
-            isMultiTexture: false,
+            isMultiTexture: def.isMultiTexture ?? false,
             isLiquid: def.isLiquid ?? false,
             transparent: def.transparent ?? false,
         };

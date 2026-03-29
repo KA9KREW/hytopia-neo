@@ -66,7 +66,8 @@ export function registerEnvironmentFeaturesRenderer(runtime: ClientRuntime) {
                     tmpl = gltf.scene;
                     templateCache.set(url, tmpl);
                 }
-                catch {
+                catch (err) {
+                    console.warn("[environment-features] GLTF load failed:", url, err);
                     continue;
                 }
             }

@@ -13,9 +13,14 @@ function cubeFaceUrls(base: string): string[] {
 }
 
 /** t ∈ [0,1): 0 and 1 = midnight, 0.5 = noon, 0.25 ≈ sunrise, 0.75 ≈ sunset */
-function cycleT(): number {
+export function getLiveSurvivalDayPhase(): number {
     return ((performance.now() / 1000) / SKY_DAY_CYCLE_SECONDS) % 1;
 }
+
+/** When `overridePhase` is set (0..1), sky + sun use this instead of the live cycle (debug). */
+export const survivalDayTimeDebugRef: { overridePhase: number | null } = {
+    overridePhase: null,
+};
 
 /** Sky cubemap brightness: dim at night, bright at noon. */
 function skyExposure(t: number): number {
@@ -194,7 +199,10 @@ export function registerSurvivalDayzSkybox(runtime: ClientRuntime): void {
             lights = cacheMainLights(scene);
         }
 
-        const t = cycleT();
+        const t =
+            survivalDayTimeDebugRef.overridePhase !== null
+                ? THREE.MathUtils.euclideanModulo(survivalDayTimeDebugRef.overridePhase, 1)
+                : getLiveSurvivalDayPhase();
         const exp = skyExposure(t);
         const wMix = warmMix(t);
         const nMix = nightMix(t);

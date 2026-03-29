@@ -18,8 +18,25 @@ import PluginPlayerCosmeticsClient from "@hytopia.com/neo-plugin-player-cosmetic
 import PluginCrosshairClient from "@hytopia.com/neo-plugin-crosshair/client";
 import PluginBackpackMenuClient from "./client/backpackMenuClient.tsx";
 
+/** When set (and URL does not override `serverPort`), use this Colyseus URL. Must match server `PORT`. */
+function gameServerWsUrlFromViteEnv(): string | undefined {
+    if (new URLSearchParams(window.location.search).get("serverPort")) {
+        return undefined;
+    }
+    const raw = import.meta.env.VITE_COLYSEUS_PORT;
+    if (raw === undefined || raw === "") {
+        return undefined;
+    }
+    const n = Number.parseInt(String(raw), 10);
+    if (!Number.isInteger(n) || n < 1 || n > 65535) {
+        return undefined;
+    }
+    const ws = window.location.protocol === "https:" ? "wss" : "ws";
+    return `${ws}://${window.location.hostname}:${n}`;
+}
+
 async function main() {
-    const builder = new ClientBuilder();
+    const builder = new ClientBuilder(gameServerWsUrlFromViteEnv());
     builder.addPlugin(AuthPluginClient());
     builder.addPlugin(PluginThreeJSRendererClient());
     builder.addPlugin(PluginVoxelWorldClient());

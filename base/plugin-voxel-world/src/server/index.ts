@@ -7,6 +7,7 @@ import { isOptimizedMapV3, readOptimizedMapSidecarFromDisk } from "./mapJsonStre
 import {
     createSeedTerrainRuntime,
     fillVoxelChunkFromSeedTerrain,
+    mergeExtraBlockTypes,
     type SeedMapBlockType,
     type SeedTerrainRuntime,
 } from "./seedTerrainGenerator.js";
@@ -416,7 +417,9 @@ function replaceBlockTypes(state: VoxelWorldState, map: OptimizedMap): void {
     for (const k of keys) {
         state.blockTypes.delete(k);
     }
-    for (const blockType of map.blockTypes) {
+    /** Map JSON often has `maps/blocks/…` for ores; atlas keys are `blocks/…` (see generateTextureAtlas). */
+    const blockTypes = mergeExtraBlockTypes([...map.blockTypes]);
+    for (const blockType of blockTypes) {
         const blockTypeSchema = new BlockType();
         blockTypeSchema.name = blockType.name;
         blockTypeSchema.textureUri = blockType.textureUri;

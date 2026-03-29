@@ -7,7 +7,7 @@
     "rootDir": "./src",
     "declaration": true,
     "declarationMap": true,
-    "sourceMap": true,
+    "sourceMap": false,
     "allowImportingTsExtensions": false,
     "erasableSyntaxOnly": false
   },
