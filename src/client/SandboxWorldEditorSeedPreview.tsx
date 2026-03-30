@@ -15,6 +15,8 @@ const PREVIEW_COLORS: Record<string, [number, number, number]> = {
 };
 
 const DEFAULT_MAX_PREVIEW_PIXELS = 50_000;
+/** Hard cap for Perlin + smoothing in `computePreviewData` (avoids main-thread freezes on huge X×Z). */
+const PREVIEW_MAX_SIM_AXIS = 384;
 
 function previewGridSize(width: number, depth: number, maxPx: number): { pw: number; pd: number } {
     let pw = Math.max(16, Math.floor(width));
@@ -108,8 +110,13 @@ export function SandboxWorldEditorSeedPreview(props: SandboxWorldEditorSeedPrevi
         const { pw: cw, pd: cd } = previewGridSize(widthBlocks, depthBlocks, maxPreviewPixels);
         const voxelBudget = widthBlocks * depthBlocks * heightBlocks;
         const useFullSimGrid = voxelBudget <= PREVIEW_3D_VOXEL_BUDGET;
-        const simW = useFullSimGrid ? widthBlocks : cw;
-        const simD = useFullSimGrid ? depthBlocks : cd;
+        let simW = useFullSimGrid ? widthBlocks : cw;
+        let simD = useFullSimGrid ? depthBlocks : cd;
+        if (simW > PREVIEW_MAX_SIM_AXIS || simD > PREVIEW_MAX_SIM_AXIS) {
+            const f = Math.min(PREVIEW_MAX_SIM_AXIS / simW, PREVIEW_MAX_SIM_AXIS / simD);
+            simW = Math.max(16, Math.floor(simW * f));
+            simD = Math.max(16, Math.floor(simD * f));
+        }
 
         const seedNum = seedStringToNumber(seed.trim() || "0");
         const derived = deriveWorldFromSeed(seed.trim() || "0", {

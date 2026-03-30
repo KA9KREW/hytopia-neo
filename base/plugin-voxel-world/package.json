@@ -29,7 +29,8 @@
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "@hytopia.com/neo-core": "workspace:*"
+    "@hytopia.com/neo-core": "workspace:*",
+    "@hytopia.com/region-flatten-native": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^25.5.0",

@@ -403,7 +403,10 @@ function CreateWorldEditorModal(props: { open: boolean; onClose: () => void; run
                         <p style={{ margin: "0 0 12px", fontSize: 11, color: "#9a9", lineHeight: 1.5 }}>
                             <strong style={{ color: "#ccc" }}>Map name</strong> is the terrain seed.{" "}
                             <strong style={{ color: "#ccc" }}>World size</strong> is in blocks: X/Z = ground width/depth (map
-                            centered on origin), Y = height (block columns run 0 … Y−1). Larger maps take longer to generate.
+                            centered on origin), Y = height (block columns run 0 … Y−1).                             Worlds larger than 1000×1000×16 (any axis) stream to disk on the server. Beyond ~20k column
+                            chunks, creation switches to on-demand columns (thin procedural) so the browser/server does not
+                            OOM — override with <code style={{ color: "#aaf" }}>SANDBOX_SEED_FULL_BAKE_MAX_CHUNKS</code>.
+                            Larger maps take longer to generate.
                             Server default max ≈{DEFAULT_MAX_HORIZ_CLIENT_HINT}×{DEFAULT_MAX_HORIZ_CLIENT_HINT} horizontal and Y
                             ≤{DEFAULT_MAX_HEIGHT_CLIENT_HINT} — tune with{" "}
                             <code style={{ color: "#aaf" }}>SANDBOX_MAX_SEED_WORLD_BLOCKS</code> and{" "}
@@ -774,6 +777,9 @@ function WorldSelectOverlay(props: { runtime: ClientRuntime; selectState: Sandbo
     const [, bump] = useState(0);
     const [selectedIndex, setSelectedIndex] = useState(0);
     const [localLoadPending, setLocalLoadPending] = useState(false);
+    /** Ticks every second in the browser while the overlay is up — independent of server patches. */
+    const [loadElapsedSec, setLoadElapsedSec] = useState(0);
+    const loadElapsedStartRef = useRef(0);
     const [createWorldOpen, setCreateWorldOpen] = useState(false);
     const closeCreateWorld = useCallback(() => setCreateWorldOpen(false), []);
 
@@ -802,6 +808,19 @@ function WorldSelectOverlay(props: { runtime: ClientRuntime; selectState: Sandbo
     const ready = selectState.worldReady;
     const loading = !ready && (selectState.mapLoading || localLoadPending);
     const loadPct = Math.max(0, Math.min(100, Math.round(Number(selectState.mapLoadPercent) || 0)));
+
+    useEffect(() => {
+        if (!loading) {
+            setLoadElapsedSec(0);
+            return;
+        }
+        loadElapsedStartRef.current = Date.now();
+        setLoadElapsedSec(0);
+        const id = window.setInterval(() => {
+            setLoadElapsedSec(Math.floor((Date.now() - loadElapsedStartRef.current) / 1000));
+        }, 1000);
+        return () => window.clearInterval(id);
+    }, [loading]);
 
     useEffect(() => {
         if (selectedIndex >= count && count > 0) {
@@ -947,16 +966,21 @@ function WorldSelectOverlay(props: { runtime: ClientRuntime; selectState: Sandbo
                                     {selectState.mapLoadDetail}
                                 </div>
                             ) : null}
-                            {selectState.mapLoadHeartbeat > 0 ? (
-                                <div style={{ fontSize: 11, color: "#6cf", lineHeight: 1.4, marginBottom: 10 }}>
-                                    Server active {selectState.mapLoadHeartbeat}s
-                                    <span style={{ color: "#888" }}>
-                                        {" "}
-                                        — if the % stays still during JSON parse, this counter proves the server is
-                                        running
-                                    </span>
+                            <div style={{ fontSize: 11, color: "#6cf", lineHeight: 1.45, marginBottom: 10 }}>
+                                <div style={{ marginBottom: 4 }}>
+                                    Elapsed {loadElapsedSec}s (this tab)
+                                    {selectState.mapLoadHeartbeat > 0 ? (
+                                        <span style={{ color: "#9dd" }}>
+                                            {" "}
+                                            · server clock {selectState.mapLoadHeartbeat}s
+                                        </span>
+                                    ) : null}
                                 </div>
-                            ) : null}
+                                <div style={{ color: "#888" }}>
+                                    If the chunk counter (e.g. 881 / 3249) or % moves occasionally, loading is still in
+                                    progress. If both timers freeze for a long time, the process may be stuck.
+                                </div>
+                            </div>
 
                             <div style={{ fontSize: 11, color: "#888", marginTop: 4, lineHeight: 1.5 }}>
                                 Large maps can take several minutes. This screen closes when loading finishes.

@@ -3,7 +3,13 @@ import path from "path";
 import { gunzipSync, gzipSync } from "zlib";
 import { ServerPlugin, ServerRuntime } from "@hytopia.com/neo-core/server";
 import { Logger } from "@hytopia.com/neo-core/shared/utils";
-import { isOptimizedMapV3, readOptimizedMapSidecarFromDisk } from "./mapJsonStreaming.js";
+import { isOptimizedMapV3, readOptimizedMapSidecarFromDisk, type OptimizedMap } from "./mapJsonStreaming.js";
+import {
+    forEachOptimizedBinChunk,
+    readOptimizedBinHeaderInfo,
+    writeOptimizedMapBinaryFile,
+    type OptimizedBinHeaderInfo,
+} from "./optimizedMapBinary.js";
 import {
     createSeedTerrainRuntime,
     fillVoxelChunkFromSeedTerrain,
@@ -51,6 +57,29 @@ function chunkWithinStreamRadius(
     return Math.max(Math.abs(chunkX - centerChunkX), Math.abs(chunkZ - centerChunkZ)) <= radiusChunks;
 }
 
+/** When chunk count exceeds this, order sends center-out (same total work; clients paint nearby terrain sooner). */
+function largeMapBroadcastThreshold(): number {
+    const v = Number.parseInt(process.env.VOXEL_NEAR_FIRST_BROADCAST_THRESHOLD ?? "2200", 10);
+    return Number.isFinite(v) && v > 0 ? v : 2200;
+}
+
+function nearFirstBroadcastRadiusChunks(): number {
+    const v = Number.parseInt(process.env.VOXEL_NEAR_FIRST_RADIUS_CHUNKS ?? "40", 10);
+    return Number.isFinite(v) && v >= 8 ? Math.min(96, v) : 40;
+}
+
+function nearFirstChunkBroadcastOrder<T extends { x: number; z: number }>(
+    chunks: T[],
+    centerX: number,
+    centerZ: number,
+    radiusChunks: number,
+): T[] {
+    const near = chunks.filter(ch => chunkWithinStreamRadius(ch.x, ch.z, centerX, centerZ, radiusChunks));
+    const nearSet = new Set(near.map(ch => `${ch.x},${ch.z}`));
+    const far = chunks.filter(ch => !nearSet.has(`${ch.x},${ch.z}`));
+    return [...near, ...far];
+}
+
 type ClientSendLike = { send(type: string, data: unknown): void };
 
 const DEFER_MAP_LOAD = process.env.VOXEL_DEFER_MAP_LOAD === "1" || process.env.VOXEL_DEFER_MAP_LOAD === "true";
@@ -70,25 +99,10 @@ type RawMap = {
     blocks: Record<string, number>;
 };
 
-type OptimizedMapChunk = {
-    x: number;
-    z: number;
-    blocks: string;
-};
-
-type ThinProceduralMeta = {
-    seed: string;
-    widthBlocks: number;
-    depthBlocks: number;
-    heightBlocks: number;
-};
-
-type OptimizedMap = {
-    version: 3;
-    blockTypes: RawBlockType[];
-    chunks: OptimizedMapChunk[];
-    thinProcedural?: ThinProceduralMeta;
-};
+/** In-memory JSON sidecar or raw map conversion; or binary sidecar on disk (multi-GB safe). */
+type LoadedVoxelMap =
+    | { kind: "memory"; map: OptimizedMap }
+    | { kind: "bin"; binPath: string; header: OptimizedBinHeaderInfo };
 
 type OptimizedMapChunkBuilder = {
     x: number;
@@ -211,7 +225,7 @@ async function createOptimizedMap(
         }
     }
 
-    const chunkValues = Object.values(chunks).sort((a, b) => (a.x - b.x) || (a.z - b.z));
+    const chunkValues = Object.values(chunks).sort((a, b) => a.x - b.x || a.z - b.z);
     const chunkList: OptimizedMap["chunks"] = [];
     const nc = chunkValues.length;
     const compressStride = Math.max(1, Math.floor(nc / 40));
@@ -248,14 +262,27 @@ function readRawMapFromDisk(relativeToCwd: string): RawMap {
     return JSON.parse(rawMapStr) as RawMap;
 }
 
-async function getOptimizedMap(): Promise<OptimizedMap> {
+async function getOptimizedMap(): Promise<LoadedVoxelMap> {
     const optimizedFull = path.join(projectRootDir(), OPTIMIZED_MAP_PATH);
+    const binFull = optimizedFull.replace(/\.optimized\.json$/i, ".optimized.bin");
+
+    if (existsSync(binFull)) {
+        try {
+            const header = await readOptimizedBinHeaderInfo(binFull);
+            logger.info(`Loaded optimized voxel map (binary) from ${binFull}`);
+            return { kind: "bin", binPath: binFull, header };
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            logger.warn(`Binary optimized map unreadable (${binFull}): ${msg} — trying JSON…`);
+        }
+    }
+
     if (existsSync(optimizedFull)) {
         const optimizedMapStr = readFileSync(optimizedFull, "utf8");
         const optimizedMap = JSON.parse(optimizedMapStr) as unknown;
         if (isOptimizedMapV3(optimizedMap)) {
             logger.info(`Loaded optimized voxel map from ${optimizedFull}`);
-            return optimizedMap;
+            return { kind: "memory", map: optimizedMap };
         }
 
         logger.info(`Optimized map format is outdated; regenerating ${optimizedFull}`);
@@ -265,18 +292,59 @@ async function getOptimizedMap(): Promise<OptimizedMap> {
     const optimizedMap = await createOptimizedMap(rawMap);
     mkdirSync(path.dirname(optimizedFull), { recursive: true });
     writeFileSync(optimizedFull, JSON.stringify(optimizedMap));
+    try {
+        const decodedChunks = optimizedMap.chunks.map(ch => ({
+            x: ch.x,
+            z: ch.z,
+            blocks: decodeBlocks(ch.blocks),
+        }));
+        await writeOptimizedMapBinaryFile(
+            binFull,
+            {
+                blockTypes: optimizedMap.blockTypes,
+                thinProcedural: optimizedMap.thinProcedural,
+                chunks: decodedChunks,
+                chunkVolume: CHUNK_VOLUME,
+            },
+            undefined,
+        );
+        logger.info(`Wrote binary optimized map to ${binFull}`);
+    } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        logger.warn(`Could not write ${binFull}: ${msg}`);
+    }
     logger.info(`Created optimized voxel map at ${optimizedFull}`);
-    return optimizedMap;
+    return { kind: "memory", map: optimizedMap };
 }
 
 async function optimizedMapFromRawPath(
     relativeToCwd: string,
     onProgress?: VoxelMapLoadProgressCallback,
-): Promise<OptimizedMap> {
+): Promise<LoadedVoxelMap> {
     const full = path.join(projectRootDir(), relativeToCwd);
     const fileLabel = path.basename(full);
     if (onProgress) {
         await Promise.resolve(onProgress({ phase: "Reading map file from disk", percent: 1, detail: fileLabel }));
+    }
+
+    const binSidecarPath = full.replace(/\.json$/i, ".optimized.bin");
+    if (existsSync(binSidecarPath)) {
+        if (onProgress) {
+            await Promise.resolve(
+                onProgress({
+                    phase: "Loading pre-built optimized map (binary)",
+                    percent: 6,
+                    detail: path.basename(binSidecarPath),
+                }),
+            );
+        }
+        try {
+            const header = await readOptimizedBinHeaderInfo(binSidecarPath);
+            return { kind: "bin", binPath: binSidecarPath, header };
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            logger.warn(`Binary optimized sidecar failed (${binSidecarPath}): ${msg} — trying JSON sidecar…`);
+        }
     }
 
     const sidecarPath = full.replace(/\.json$/i, ".optimized.json");
@@ -284,14 +352,15 @@ async function optimizedMapFromRawPath(
         if (onProgress) {
             await Promise.resolve(
                 onProgress({
-                    phase: "Loading pre-built optimized map",
+                    phase: "Loading pre-built optimized map (JSON)",
                     percent: 8,
                     detail: path.basename(sidecarPath),
                 }),
             );
         }
         try {
-            return readOptimizedMapSidecarFromDisk(sidecarPath);
+            const map = readOptimizedMapSidecarFromDisk(sidecarPath);
+            return { kind: "memory", map };
         }
         catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -314,7 +383,8 @@ async function optimizedMapFromRawPath(
     if (onProgress) {
         await Promise.resolve(onProgress({ phase: "Building optimized chunks", percent: 17, detail: "" }));
     }
-    return createOptimizedMap(rawMap, onProgress);
+    const map = await createOptimizedMap(rawMap, onProgress);
+    return { kind: "memory", map };
 }
 
 function buildSparsePairs(blocks: number[], maxIndexExclusive?: number): number[] {
@@ -412,7 +482,7 @@ function sendChunkWireBatchesToClient(sender: ClientSendLike, columnChunks: Iter
     flush();
 }
 
-function replaceBlockTypes(state: VoxelWorldState, map: OptimizedMap): void {
+function replaceBlockTypes(state: VoxelWorldState, map: Pick<OptimizedMap, "blockTypes">): void {
     const keys = [...state.blockTypes.keys()];
     for (const k of keys) {
         state.blockTypes.delete(k);
@@ -485,6 +555,46 @@ async function fillWorldFromOptimizedMap(
         world.bulkUpdateDepth -= 1;
     }
     logger.info(`Loaded ${Object.keys(world.chunks).length} chunks into memory`);
+}
+
+async function fillWorldFromOptimizedBin(
+    world: VoxelWorld,
+    binPath: string,
+    header: OptimizedBinHeaderInfo,
+    onProgress?: VoxelMapLoadProgressCallback,
+): Promise<void> {
+    const n = header.chunkCount;
+    if (n === 0) {
+        logger.info("Skipping voxel bulk load (no baked chunks in binary map file)");
+        return;
+    }
+    const stride = Math.max(1, Math.floor(n / 60));
+    world.bulkUpdateDepth += 1;
+    try {
+        let ci = 0;
+        await forEachOptimizedBinChunk(
+            binPath,
+            header,
+            CHUNK_VOLUME,
+            async (chunkX, chunkZ, blockIds) => {
+                world.applyBulkDecodedChunk(chunkX, chunkZ, blockIds);
+                if (onProgress && (ci % stride === 0 || ci === n - 1)) {
+                    const pct = 74 + Math.floor((ci / Math.max(1, n - 1)) * 16);
+                    await Promise.resolve(
+                        onProgress({
+                            phase: "Placing blocks in world (binary map)",
+                            percent: Math.min(90, pct),
+                            detail: `${ci + 1} / ${n} chunks`,
+                        }),
+                    );
+                }
+                ci++;
+            },
+        );
+    } finally {
+        world.bulkUpdateDepth -= 1;
+    }
+    logger.info(`Loaded ${Object.keys(world.chunks).length} chunks into memory (from ${binPath})`);
 }
 
 function normalizeAssetsMapRelativePath(input: string): string | null {
@@ -571,25 +681,46 @@ export default function PluginVoxelWorldServer() : ServerPlugin {
                 syncWaterFlowBlockIds(world, state);
             }
             else {
-                const map = await getOptimizedMap();
-                replaceBlockTypes(state, map);
-                syncWaterFlowBlockIds(world, state);
-                if (map.chunks.length === 0 && map.thinProcedural) {
-                    thinRuntime = createSeedTerrainRuntime({
-                        seed: map.thinProcedural.seed,
-                        widthBlocks: map.thinProcedural.widthBlocks,
-                        depthBlocks: map.thinProcedural.depthBlocks,
-                        heightBlocks: map.thinProcedural.heightBlocks,
-                        blockTypes: map.blockTypes as SeedMapBlockType[],
-                    });
-                    logger.info(
-                        `Default map is thin procedural ${map.thinProcedural.widthBlocks}×${map.thinProcedural.depthBlocks}×${map.thinProcedural.heightBlocks} (columns on demand)`,
-                    );
+                const loaded = await getOptimizedMap();
+                if (loaded.kind === "memory") {
+                    const map = loaded.map;
+                    replaceBlockTypes(state, map);
+                    syncWaterFlowBlockIds(world, state);
+                    if (map.chunks.length === 0 && map.thinProcedural) {
+                        thinRuntime = createSeedTerrainRuntime({
+                            seed: map.thinProcedural.seed,
+                            widthBlocks: map.thinProcedural.widthBlocks,
+                            depthBlocks: map.thinProcedural.depthBlocks,
+                            heightBlocks: map.thinProcedural.heightBlocks,
+                            blockTypes: map.blockTypes as SeedMapBlockType[],
+                        });
+                        logger.info(
+                            `Default map is thin procedural ${map.thinProcedural.widthBlocks}×${map.thinProcedural.depthBlocks}×${map.thinProcedural.heightBlocks} (columns on demand)`,
+                        );
+                    } else {
+                        thinRuntime = null;
+                    }
+                    await fillWorldFromOptimizedMap(world, map);
+                } else {
+                    const h = loaded.header;
+                    replaceBlockTypes(state, { blockTypes: h.blockTypes });
+                    syncWaterFlowBlockIds(world, state);
+                    if (h.chunkCount === 0 && h.thinProcedural) {
+                        thinRuntime = createSeedTerrainRuntime({
+                            seed: h.thinProcedural.seed,
+                            widthBlocks: h.thinProcedural.widthBlocks,
+                            depthBlocks: h.thinProcedural.depthBlocks,
+                            heightBlocks: h.thinProcedural.heightBlocks,
+                            blockTypes: h.blockTypes as SeedMapBlockType[],
+                        });
+                        logger.info(
+                            `Default map is thin procedural ${h.thinProcedural.widthBlocks}×${h.thinProcedural.depthBlocks}×${h.thinProcedural.heightBlocks} (binary sidecar, columns on demand)`,
+                        );
+                    } else {
+                        thinRuntime = null;
+                    }
+                    await fillWorldFromOptimizedBin(world, loaded.binPath, h);
                 }
-                else {
-                    thinRuntime = null;
-                }
-                await fillWorldFromOptimizedMap(world, map);
                 world.drainPendingChanges();
             }
 
@@ -605,9 +736,24 @@ export default function PluginVoxelWorldServer() : ServerPlugin {
                 let chunks: ChunkForWire[];
                 if (thinRuntime) {
                     chunks = listColumnChunksNear(center.x, center.z, 28);
-                }
-                else {
-                    chunks = Object.values(world.chunks);
+                } else {
+                    const allChunks = Object.values(world.chunks);
+                    const nearFirst =
+                        allChunks.length >= largeMapBroadcastThreshold()
+                        && process.env.VOXEL_DISABLE_NEAR_FIRST_CHUNK_ORDER !== "1"
+                        && process.env.VOXEL_DISABLE_NEAR_FIRST_CHUNK_ORDER !== "true";
+                    if (nearFirst) {
+                        const r = nearFirstBroadcastRadiusChunks();
+                        chunks = nearFirstChunkBroadcastOrder(allChunks, center.x, center.z, r);
+                        const nearCount = allChunks.filter(ch =>
+                            chunkWithinStreamRadius(ch.x, ch.z, center.x, center.z, r),
+                        ).length;
+                        logger.info(
+                            `Large map: near-first chunk send (${nearCount} within r=${r}, then ${allChunks.length - nearCount} outer; total ${allChunks.length})`,
+                        );
+                    } else {
+                        chunks = allChunks;
+                    }
                 }
                 const n = chunks.length;
                 const stride = n > 2000 ? Math.max(1, Math.floor(n / 160)) : Math.max(1, Math.floor(n / 24));
@@ -623,8 +769,12 @@ export default function PluginVoxelWorldServer() : ServerPlugin {
                         }),
                     );
                 }
-                const batchSize = chunkNetBatchSizeForSend();
-                const maxBlockNums = chunkNetBatchMaxBlockNumbers();
+                let batchSize = chunkNetBatchSizeForSend();
+                let maxBlockNums = chunkNetBatchMaxBlockNumbers();
+                if (n > 2500) {
+                    batchSize = Math.min(80, Math.max(batchSize, 56));
+                    maxBlockNums = Math.max(maxBlockNums, 320_000);
+                }
                 let pending: VoxelChunkWirePayload[] = [];
                 let pendingBlockNums = 0;
                 const flushBatch = async () => {
@@ -641,7 +791,7 @@ export default function PluginVoxelWorldServer() : ServerPlugin {
                     const chunk = chunks[i]!;
                     const payload = buildVoxelChunkWirePayload(chunk);
                     /** Dense columns: sparse encoding is CPU-heavy — yield periodically so load doesn’t look frozen. */
-                    const yieldEveryN = n > 1200 ? 4 : n > 400 ? 3 : 2;
+                    const yieldEveryN = n > 4000 ? 8 : n > 1200 ? 4 : n > 400 ? 3 : 2;
                     if ((i + 1) % yieldEveryN === 0) {
                         await yieldEventLoop();
                     }
@@ -696,40 +846,74 @@ export default function PluginVoxelWorldServer() : ServerPlugin {
                         return;
                     }
 
-                    const optimized = await optimizedMapFromRawPath(path.join("assets", safe), onProgress);
+                    const loaded = await optimizedMapFromRawPath(path.join("assets", safe), onProgress);
                     if (onProgress) {
                         await Promise.resolve(onProgress({ phase: "Applying block types", percent: 75, detail: "" }));
                     }
-                    replaceBlockTypes(state, optimized);
-                    syncWaterFlowBlockIds(world, state);
-                    world.clearAllChunks();
-                    thinRuntime = null;
-                    if (room) {
-                        room.broadcast(VOXEL_WORLD_CLEAR_CLIENT_CHUNKS_MESSAGE, {});
-                    }
-                    if (optimized.chunks.length === 0 && optimized.thinProcedural) {
-                        thinRuntime = createSeedTerrainRuntime({
-                            seed: optimized.thinProcedural.seed,
-                            widthBlocks: optimized.thinProcedural.widthBlocks,
-                            depthBlocks: optimized.thinProcedural.depthBlocks,
-                            heightBlocks: optimized.thinProcedural.heightBlocks,
-                            blockTypes: optimized.blockTypes as SeedMapBlockType[],
-                        });
-                        logger.info(
-                            `Thin procedural terrain ${optimized.thinProcedural.widthBlocks}×${optimized.thinProcedural.depthBlocks}×${optimized.thinProcedural.heightBlocks} (seed) — columns materialize on demand`,
-                        );
-                        if (onProgress) {
-                            await Promise.resolve(
-                                onProgress({
-                                    phase: "Procedural terrain ready",
-                                    percent: 88,
-                                    detail: "No full-world bake — streaming from seed",
-                                }),
-                            );
+                    if (loaded.kind === "memory") {
+                        const optimized = loaded.map;
+                        replaceBlockTypes(state, optimized);
+                        syncWaterFlowBlockIds(world, state);
+                        world.clearAllChunks();
+                        thinRuntime = null;
+                        if (room) {
+                            room.broadcast(VOXEL_WORLD_CLEAR_CLIENT_CHUNKS_MESSAGE, {});
                         }
-                    }
-                    else {
-                        await fillWorldFromOptimizedMap(world, optimized, onProgress);
+                        if (optimized.chunks.length === 0 && optimized.thinProcedural) {
+                            thinRuntime = createSeedTerrainRuntime({
+                                seed: optimized.thinProcedural.seed,
+                                widthBlocks: optimized.thinProcedural.widthBlocks,
+                                depthBlocks: optimized.thinProcedural.depthBlocks,
+                                heightBlocks: optimized.thinProcedural.heightBlocks,
+                                blockTypes: optimized.blockTypes as SeedMapBlockType[],
+                            });
+                            logger.info(
+                                `Thin procedural terrain ${optimized.thinProcedural.widthBlocks}×${optimized.thinProcedural.depthBlocks}×${optimized.thinProcedural.heightBlocks} (seed) — columns materialize on demand`,
+                            );
+                            if (onProgress) {
+                                await Promise.resolve(
+                                    onProgress({
+                                        phase: "Procedural terrain ready",
+                                        percent: 88,
+                                        detail: "No full-world bake — streaming from seed",
+                                    }),
+                                );
+                            }
+                        } else {
+                            await fillWorldFromOptimizedMap(world, optimized, onProgress);
+                        }
+                    } else {
+                        const h = loaded.header;
+                        replaceBlockTypes(state, { blockTypes: h.blockTypes });
+                        syncWaterFlowBlockIds(world, state);
+                        world.clearAllChunks();
+                        thinRuntime = null;
+                        if (room) {
+                            room.broadcast(VOXEL_WORLD_CLEAR_CLIENT_CHUNKS_MESSAGE, {});
+                        }
+                        if (h.chunkCount === 0 && h.thinProcedural) {
+                            thinRuntime = createSeedTerrainRuntime({
+                                seed: h.thinProcedural.seed,
+                                widthBlocks: h.thinProcedural.widthBlocks,
+                                depthBlocks: h.thinProcedural.depthBlocks,
+                                heightBlocks: h.thinProcedural.heightBlocks,
+                                blockTypes: h.blockTypes as SeedMapBlockType[],
+                            });
+                            logger.info(
+                                `Thin procedural terrain ${h.thinProcedural.widthBlocks}×${h.thinProcedural.depthBlocks}×${h.thinProcedural.heightBlocks} (binary sidecar) — columns materialize on demand`,
+                            );
+                            if (onProgress) {
+                                await Promise.resolve(
+                                    onProgress({
+                                        phase: "Procedural terrain ready",
+                                        percent: 88,
+                                        detail: "No full-world bake — streaming from seed",
+                                    }),
+                                );
+                            }
+                        } else {
+                            await fillWorldFromOptimizedBin(world, loaded.binPath, h, onProgress);
+                        }
                     }
                     world.drainPendingChanges();
                     state.mapEpoch += 1;
@@ -744,12 +928,22 @@ export default function PluginVoxelWorldServer() : ServerPlugin {
                 room = joinedRoom as RoomLike;
 
                 const center = readStreamCenterChunkCoords();
-                const chunks: ChunkForWire[] = thinRuntime
-                    ? listColumnChunksNear(center.x, center.z, 28)
-                    : Object.values(world.chunks);
+                let joinChunks: ChunkForWire[];
+                if (thinRuntime) {
+                    joinChunks = listColumnChunksNear(center.x, center.z, 28);
+                } else {
+                    const allJoin = Object.values(world.chunks);
+                    const nearFirst =
+                        allJoin.length >= largeMapBroadcastThreshold()
+                        && process.env.VOXEL_DISABLE_NEAR_FIRST_CHUNK_ORDER !== "1"
+                        && process.env.VOXEL_DISABLE_NEAR_FIRST_CHUNK_ORDER !== "true";
+                    joinChunks = nearFirst
+                        ? nearFirstChunkBroadcastOrder(allJoin, center.x, center.z, nearFirstBroadcastRadiusChunks())
+                        : allJoin;
+                }
                 const sender = client as unknown as ClientSendLike;
-                sendChunkWireBatchesToClient(sender, chunks);
-                sender.send(VOXEL_WORLD_CHUNKS_DONE_MESSAGE, { count: chunks.length });
+                sendChunkWireBatchesToClient(sender, joinChunks);
+                sender.send(VOXEL_WORLD_CHUNKS_DONE_MESSAGE, { count: joinChunks.length });
             });
 
             runtime.onMessage(VOXEL_WORLD_SUBSCRIBE_CHUNKS_MESSAGE, (client, payload, _joinedRoom) => {

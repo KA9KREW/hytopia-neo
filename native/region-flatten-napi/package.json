@@ -1,0 +1,25 @@
+{
+  "name": "@hytopia.com/region-flatten-native",
+  "version": "0.1.0",
+  "private": true,
+  "description": "N-API native flatten: packed 64³ regions → Hytopia blocks JSON string",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "exports": {
+    ".": "./index.js",
+    "./optional.cjs": "./optional.cjs"
+  },
+  "napi": {
+    "name": "region-flatten",
+    "triples": {
+      "defaults": true
+    }
+  },
+  "scripts": {
+    "build": "napi build --platform --release .",
+    "build:debug": "napi build --platform ."
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "^2.18.4"
+  }
+}

@@ -1,10 +1,20 @@
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
 
-import { placeSeedEnvironmentFeatures, type SeedEnvironmentFeaturesOptions } from "./seedEnvironmentFeatures.js";
+import { Logger } from "@hytopia.com/neo-core/shared/utils";
+import {
+    liquidBlockIds,
+    placeSeedEnvironmentFeatures,
+    placeSeedEnvironmentFeaturesFromSurfaceHeights,
+    type SeedEnvironmentFeaturesOptions,
+} from "./seedEnvironmentFeatures.js";
 import {
     mergeExtraBlockTypes,
+    placeBlockInSeedOptimizedChunks,
     SANDBOX_MERGED_ORE_BLOCK_NAMES,
     type SeedMapBlockType,
+    type SeedOptimizedChunkBuilder,
     type SeedTerrainMapJson,
 } from "./seedTerrainGenerator.js";
 import { deriveWorldFromSeed, seedStringToNumber } from "./worldEditorTerrainVendor/SeedDerivation.js";
@@ -157,11 +167,85 @@ function buildEditorBlockTypesRecord(blockTypesList: SeedMapBlockType[]): Record
 
 const sleepYieldWorldEditor = () => new Promise<void>(resolve => setImmediate(resolve));
 
+type NativePackedRegion = { rx: number; ry: number; rz: number; packed: Buffer };
+
+type NativeFlattenToJsonFn = (regions: NativePackedRegion[], estimatedBlockCount?: number) => string;
+
+type NativeFlattenToObjectFn = (regions: NativePackedRegion[]) => Record<string, number>;
+
+type NativeFlattenApis =
+    | { flattenPackedRegionsToObject: NativeFlattenToObjectFn }
+    | { flattenPackedRegionsToJson: NativeFlattenToJsonFn };
+
+const worldEditorTerrainLogger = new Logger("WorldEditorTerrain");
+
+let cachedNativeFlatten: NativeFlattenApis | null | undefined;
+let loggedNativeUnavailable = false;
+
 /**
- * After terrain hits 100%, converting packed regions → map JSON keys can take minutes with no vendor callback.
- * Yield and update progress so the UI does not look frozen.
+ * Resolve native addon from **repo root** `node_modules`. `createRequire(import.meta.url)` often starts under
+ * `base/plugin-voxel-world/src|dist/…`, where pnpm may not link `@hytopia.com/region-flatten-native`, so the
+ * module was never found and the slow JS path always ran (same ~8.3M×15k “heartbeat” progress).
  */
-async function flattenBlockStoreWithProgress(
+function projectRootDirForRequire(): string {
+    const env = process.env.HYTOPIA_PROJECT_ROOT?.trim();
+    if (env) {
+        return env;
+    }
+    return process.cwd();
+}
+
+function getNativeFlatten(): NativeFlattenApis | null {
+    if (cachedNativeFlatten !== undefined) {
+        return cachedNativeFlatten;
+    }
+    cachedNativeFlatten = null;
+    if (process.env.VOXEL_USE_NATIVE_FLATTEN === "0" || process.env.VOXEL_USE_NATIVE_FLATTEN === "false") {
+        if (!loggedNativeUnavailable) {
+            loggedNativeUnavailable = true;
+            worldEditorTerrainLogger.info("Native region flatten disabled (VOXEL_USE_NATIVE_FLATTEN=0)");
+        }
+        return null;
+    }
+    try {
+        const requireFromRoot = createRequire(resolve(projectRootDirForRequire(), "package.json"));
+        const mod = requireFromRoot("@hytopia.com/region-flatten-native/optional.cjs") as {
+            isNativeFlattenAvailable?: boolean;
+            flattenPackedRegionsToObject?: NativeFlattenToObjectFn | null;
+            flattenPackedRegionsToJson?: NativeFlattenToJsonFn | null;
+        };
+        if (mod.isNativeFlattenAvailable && typeof mod.flattenPackedRegionsToObject === "function") {
+            cachedNativeFlatten = { flattenPackedRegionsToObject: mod.flattenPackedRegionsToObject };
+            worldEditorTerrainLogger.info(
+                "Native region flatten ready (Rust/N-API) — packing builds V8 object in native code (no JSON.parse of a giant string)",
+            );
+        } else if (mod.isNativeFlattenAvailable && typeof mod.flattenPackedRegionsToJson === "function") {
+            cachedNativeFlatten = { flattenPackedRegionsToJson: mod.flattenPackedRegionsToJson };
+            worldEditorTerrainLogger.info(
+                "Native region flatten ready (JSON string path) — rebuild native addon for `flattenPackedRegionsToObject` to skip giant JSON.parse",
+            );
+        } else if (!loggedNativeUnavailable) {
+            loggedNativeUnavailable = true;
+            worldEditorTerrainLogger.warn(
+                "Native region flatten unavailable (run `pnpm run build:native` or `pnpm run build:native:win` from repo root; needs MSVC link.exe). Using slow JS path for packing.",
+            );
+        }
+    } catch (e) {
+        if (!loggedNativeUnavailable) {
+            loggedNativeUnavailable = true;
+            worldEditorTerrainLogger.warn(
+                `Could not load @hytopia.com/region-flatten-native: ${e instanceof Error ? e.message : String(e)} — using slow JS packing`,
+            );
+        }
+    }
+    return cachedNativeFlatten;
+}
+
+/**
+ * Slow path: incremental `Record` inserts (V8 property + GC cost at huge scales).
+ * After terrain hits 100%, converting packed regions → map JSON keys can take minutes with no vendor callback.
+ */
+async function flattenBlockStoreWithProgressJs(
     blockStore: BlockStoreLike,
     progress?: WorldEditorTerrainProgress,
 ): Promise<Record<string, number>> {
@@ -205,6 +289,55 @@ async function flattenBlockStoreWithProgress(
     return out;
 }
 
+/**
+ * Packed regions → `blocks` map. Uses native N-API (`pnpm run build:native`, Rust) when available:
+ * prefers building the V8 object in native code; legacy addon builds one JSON string then `JSON.parse`.
+ */
+async function flattenBlockStoreWithProgress(
+    blockStore: BlockStoreLike,
+    progress?: WorldEditorTerrainProgress,
+): Promise<Record<string, number>> {
+    const nativeApis = getNativeFlatten();
+    if (nativeApis) {
+        await progress?.onProgress?.(
+            95,
+            "Packing blocks for map file (native flatten — requires `pnpm run build:native` if this errors)…",
+        );
+        await sleepYieldWorldEditor();
+        const regions = [...blockStore.regions.values()].map(r => ({
+            rx: r.rx,
+            ry: r.ry,
+            rz: r.rz,
+            packed: Buffer.from(r.packed.buffer, r.packed.byteOffset, r.packed.byteLength),
+        }));
+        try {
+            if ("flattenPackedRegionsToObject" in nativeApis) {
+                await progress?.onProgress?.(97, "Packing blocks for map file (native → V8 object)…");
+                const out = nativeApis.flattenPackedRegionsToObject(regions);
+                await sleepYieldWorldEditor();
+                await progress?.onProgress?.(99, "Packing blocks for map file — done");
+                await sleepYieldWorldEditor();
+                return out;
+            }
+            const totalEst = typeof blockStore.getBlockCount === "function" ? blockStore.getBlockCount() : undefined;
+            const json =
+                totalEst !== undefined
+                    ? nativeApis.flattenPackedRegionsToJson(regions, totalEst)
+                    : nativeApis.flattenPackedRegionsToJson(regions);
+            await sleepYieldWorldEditor();
+            await progress?.onProgress?.(98, "Packing blocks for map file (JSON.parse)…");
+            const out = JSON.parse(json) as Record<string, number>;
+            await progress?.onProgress?.(99, "Packing blocks for map file — done");
+            await sleepYieldWorldEditor();
+            return out;
+        } catch (err) {
+            console.warn("[worldEditor] native flatten failed, falling back to JS:", err);
+            return flattenBlockStoreWithProgressJs(blockStore, progress);
+        }
+    }
+    return flattenBlockStoreWithProgressJs(blockStore, progress);
+}
+
 /** Optional Rust/DayZ-style POI pass: picks flat land sites and writes model URLs into map JSON (no voxel edits). */
 export type GenerateWorldEditorTerrainEnvironmentFeatures = {
     enabled: boolean;
@@ -216,6 +349,68 @@ export type GenerateWorldEditorTerrainEnvironmentFeatures = {
     farms?: number;
     minSpacingBlocks?: number;
 };
+
+/** Below this block count, keep building a flat `blocks` object (small maps / compatibility). */
+function editorChunkPackThreshold(): number {
+    const raw = process.env.WORLD_EDITOR_CHUNK_PACK_MIN_BLOCKS?.trim();
+    const n = raw ? Number.parseInt(raw, 10) : 400_000;
+    return Number.isFinite(n) && n > 0 ? n : 400_000;
+}
+
+/**
+ * One pass over packed regions → column chunks + per-column top solid Y (for POIs), no string-key `Record`.
+ */
+async function blockStoreToChunksAndSurface(
+    blockStore: BlockStoreLike,
+    blockTypes: SeedMapBlockType[],
+    widthBlocks: number,
+    depthBlocks: number,
+    progress?: WorldEditorTerrainProgress,
+): Promise<{ chunks: Record<string, SeedOptimizedChunkBuilder>; surfaceMaxY: Map<string, number> }> {
+    const chunks: Record<string, SeedOptimizedChunkBuilder> = {};
+    const surfaceMaxY = new Map<string, number>();
+    const liquids = liquidBlockIds(blockTypes);
+    let written = 0;
+    const yieldEvery = 50_000;
+    const totalEst = typeof blockStore.getBlockCount === "function" ? blockStore.getBlockCount() : undefined;
+
+    for (const [, r] of blockStore.regions) {
+        for (const [posKey, id] of iteratePackedRegion(r.packed, r.rx, r.ry, r.rz)) {
+            if (!id) {
+                continue;
+            }
+            const parts = posKey.split(",").map(Number);
+            if (parts.length !== 3 || parts.some((v: number) => !Number.isFinite(v))) {
+                continue;
+            }
+            const [x, y, z] = parts as [number, number, number];
+            placeBlockInSeedOptimizedChunks(chunks, x, y, z, id);
+            if (!liquids.has(id) && x >= 0 && x < widthBlocks && z >= 0 && z < depthBlocks) {
+                const k = `${x},${z}`;
+                const prev = surfaceMaxY.get(k) ?? -1;
+                if (y > prev) {
+                    surfaceMaxY.set(k, y);
+                }
+            }
+            written++;
+            if (written % yieldEvery === 0) {
+                const pct =
+                    totalEst !== undefined && totalEst > 0
+                        ? Math.min(99, 95 + Math.floor((4 * written) / totalEst))
+                        : 97;
+                const tail =
+                    totalEst !== undefined ? ` ${written.toLocaleString()} / ~${totalEst.toLocaleString()}` : ` ${written.toLocaleString()}`;
+                progress?.onProgress?.(pct, `Packing into column chunks (scalable path)…${tail}`);
+                await sleepYieldWorldEditor();
+            }
+        }
+    }
+    if (written > 0 && written % yieldEvery !== 0) {
+        progress?.onProgress?.(99, `Packing into column chunks — done (${written.toLocaleString()} blocks)`);
+        await sleepYieldWorldEditor();
+    }
+    return { chunks, surfaceMaxY };
+}
 
 export type GenerateWorldEditorTerrainOptions = {
     seed: string;
@@ -281,10 +476,55 @@ export async function generateWorldEditorTerrainMapSync(
     });
 
     const blockStore = result.blockStore;
+    const blockEst = typeof blockStore.getBlockCount === "function" ? blockStore.getBlockCount() : undefined;
+    const forceChunkPack =
+        process.env.WORLD_EDITOR_FORCE_CHUNK_PACK === "1" || process.env.WORLD_EDITOR_FORCE_CHUNK_PACK === "true";
+    const useChunkPack =
+        forceChunkPack || (blockEst !== undefined && blockEst >= editorChunkPackThreshold());
+
+    const ef = options.environmentFeatures;
+
+    if (useChunkPack) {
+        progress?.onProgress?.(95, "Packing voxels into column chunks (skips giant flat blocks object)…");
+        const { chunks: prebuiltChunks, surfaceMaxY } = await blockStoreToChunksAndSurface(
+            blockStore,
+            blockTypes,
+            options.widthBlocks,
+            options.depthBlocks,
+            progress,
+        );
+        if (ef?.enabled) {
+            progress?.onProgress?.(100, "Placing environment POIs (cities / towns / farms)…");
+            const featOpts: SeedEnvironmentFeaturesOptions = {
+                manifestPath: ef.manifestPath,
+                modelsBaseUrl: ef.modelsBaseUrl,
+                cities: ef.cities ?? 2,
+                towns: ef.towns ?? 6,
+                farms: ef.farms ?? 10,
+                minSpacingBlocks: ef.minSpacingBlocks ?? 96,
+            };
+            const environmentFeatures = placeSeedEnvironmentFeaturesFromSurfaceHeights(
+                seedNum,
+                options.widthBlocks,
+                options.depthBlocks,
+                surfaceMaxY,
+                featOpts,
+            );
+            if (environmentFeatures.length > 0) {
+                return {
+                    blockTypes,
+                    blocks: {},
+                    environmentFeatures,
+                    __neoPrebuiltChunks: prebuiltChunks,
+                };
+            }
+        }
+        return { blockTypes, blocks: {}, __neoPrebuiltChunks: prebuiltChunks };
+    }
+
     progress?.onProgress?.(100, "Packing blocks for map file… (starting)");
     const blocks = await flattenBlockStoreWithProgress(blockStore, progress);
 
-    const ef = options.environmentFeatures;
     if (ef?.enabled) {
         progress?.onProgress?.(100, "Placing environment POIs (cities / towns / farms)…");
         const featOpts: SeedEnvironmentFeaturesOptions = {

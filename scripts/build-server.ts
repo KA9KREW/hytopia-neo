@@ -40,4 +40,6 @@ const require = __nodeModule.createRequire(import.meta.url);
             useDefineForClassFields: false,
         },
     },
+    /** Keep N-API `.node` load paths intact at runtime (do not bundle the optional loader). */
+    external: ["@hytopia.com/region-flatten-native", "@hytopia.com/region-flatten-native/*"],
 });

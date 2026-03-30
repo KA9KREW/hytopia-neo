@@ -1,3 +1,4 @@
 packages:
   - "base/core"
   - "base/plugin-*"
+  - "native/*"

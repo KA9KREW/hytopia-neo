@@ -144,8 +144,18 @@ export function deriveWorldFromSeed(seed: string, overrides: DeriveWorldOverride
     const generateOres = d("oresOn") > 0.001;
 
     const seaLevelOffset = (d("sea") - 0.5) * 4 - 2;
-    const baseSea = Math.floor(maxHeight * 0.42);
-    const seaLevel = Math.max(28, Math.min(maxHeight - 12, baseSea + Math.round(seaLevelOffset)));
+    const maxY = maxHeight - 1;
+    /** Tall worlds: ~42% height sea + variation. Thin shells: sea ≈ ⅓ world height (preview + tint stay in-range). */
+    let seaLevel: number;
+    if (maxHeight <= 48) {
+        const third = Math.max(1, Math.floor(maxHeight / 3));
+        const jitterScale = Math.max(0.2, maxHeight / 24);
+        const jitter = Math.round(seaLevelOffset * jitterScale);
+        seaLevel = Math.max(0, Math.min(maxY, third + jitter));
+    } else {
+        const baseSea = Math.floor(maxHeight * 0.42);
+        seaLevel = Math.max(28, Math.min(maxHeight - 12, baseSea + Math.round(seaLevelOffset)));
+    }
 
     const scale = 0.025 + d("scale") * 0.02;
     const terrainBlend = 0.25 + d("blend") * 0.35;

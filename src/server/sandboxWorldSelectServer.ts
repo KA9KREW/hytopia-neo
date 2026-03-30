@@ -11,8 +11,11 @@ import {
 } from "@hytopia.com/neo-plugin-voxel-world/shared";
 import {
     generateSeedTerrainMapStreamToFile,
+    seedTerrainColumnChunkCountUbound,
+    seedTerrainMaxFullBakeChunks,
     seedTerrainShouldStreamToDisk,
     seedTerrainUseRuntimeProceduralOnly,
+    writeMapJsonStubAndOptimizedSidecars,
     writeSeedMapJsonToFile,
     writeThinProceduralSeedMapFiles,
 } from "@hytopia.com/neo-plugin-voxel-world/server/seedTerrainGenerator";
@@ -744,17 +747,21 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
                 pluginState.mapLoadHeartbeat = 0;
 
                 const joinedRoom = room as GameRoomLike;
-
-                let heartbeatSec = 0;
-                const heartbeatTimer = setInterval(() => {
-                    heartbeatSec += 1;
-                    pluginState.mapLoadHeartbeat = heartbeatSec;
-                }, 1000);
+                const mapLoadStartedAt = Date.now();
+                /** Wall-clock seconds since load began — survives event-loop stalls better than a timer tick counter. */
+                const bumpLoadElapsedSec = () => {
+                    const s = Math.floor((Date.now() - mapLoadStartedAt) / 1000);
+                    if (pluginState.mapLoadHeartbeat !== s) {
+                        pluginState.mapLoadHeartbeat = s;
+                    }
+                };
+                const heartbeatTimer = setInterval(bumpLoadElapsedSec, 500);
 
                 let lastProgressSentAt = 0;
                 let lastProgressPhase = "";
                 /** Yield so Colyseus can flush room patches and timers (heartbeat) can run. */
                 const pushProgress = async (p: VoxelMapLoadProgress) => {
+                    bumpLoadElapsedSec();
                     const now = Date.now();
                     const phase = p.phase ?? "";
                     const phaseChanged = phase !== lastProgressPhase;
@@ -1007,6 +1014,17 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
                 depthBlocks = Math.max(CHUNK, Math.min(maxHorizBlocks, depthBlocks));
                 heightBlocks = Math.max(16, Math.min(maxHeightBlocks, heightBlocks));
 
+                const seedChunkUbound = seedTerrainColumnChunkCountUbound(widthBlocks, depthBlocks);
+                const seedBakeChunkCap = seedTerrainMaxFullBakeChunks();
+                if (seedChunkUbound > seedBakeChunkCap && heightBlocks > 256) {
+                    joinedRoom.broadcast(SANDBOX_MENU_NOTIFY_MESSAGE, {
+                        text:
+                            `World needs ~${seedChunkUbound.toLocaleString()} column chunks to bake; max is ${seedBakeChunkCap.toLocaleString()} for full maps (or use height ≤256 for on-demand columns). Shrink X/Z, lower height, or set SANDBOX_SEED_FULL_BAKE_MAX_CHUNKS.`,
+                        seedGenerationFail: true,
+                    });
+                    return;
+                }
+
                 const blockTypesPath = path.join(findProjectRoot(), "assets", "map.json");
                 if (!existsSync(blockTypesPath)) {
                     joinedRoom.broadcast(SANDBOX_MENU_NOTIFY_MESSAGE, {
@@ -1100,6 +1118,11 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
                         };
 
                         if (seedTerrainUseRuntimeProceduralOnly(widthBlocks, depthBlocks, heightBlocks)) {
+                            logger.info(
+                                seedChunkUbound > seedBakeChunkCap
+                                    ? `Thin procedural map (column budget ${seedChunkUbound.toLocaleString()} > ${seedBakeChunkCap.toLocaleString()}): ${widthBlocks}×${heightBlocks}×${depthBlocks} — on-demand columns`
+                                    : `Thin procedural map (no baked voxels): ${widthBlocks}×${heightBlocks}×${depthBlocks} — chunks generate at runtime; fast load vs full bake`,
+                            );
                             await writeThinProceduralSeedMapFiles(
                                 outPath,
                                 {
@@ -1152,16 +1175,28 @@ export default function PluginSandboxWorldSelectServer(): ServerPlugin {
                                 { onProgress: onSeedProgress },
                             );
 
-                            await writeSeedMapJsonToFile(
-                                outPath,
-                                mapJson.blockTypes,
-                                mapJson.blocks,
-                                estBlocksUpperBound,
-                                { onProgress: onSeedProgress },
-                                mapJson.environmentFeatures?.length
-                                    ? { environmentFeatures: mapJson.environmentFeatures }
-                                    : undefined,
-                            );
+                            if (mapJson.__neoPrebuiltChunks) {
+                                await writeMapJsonStubAndOptimizedSidecars(
+                                    outPath,
+                                    mapJson.blockTypes,
+                                    mapJson.__neoPrebuiltChunks,
+                                    { onProgress: onSeedProgress },
+                                    mapJson.environmentFeatures?.length
+                                        ? { environmentFeatures: mapJson.environmentFeatures }
+                                        : undefined,
+                                );
+                            } else {
+                                await writeSeedMapJsonToFile(
+                                    outPath,
+                                    mapJson.blockTypes,
+                                    mapJson.blocks,
+                                    estBlocksUpperBound,
+                                    { onProgress: onSeedProgress },
+                                    mapJson.environmentFeatures?.length
+                                        ? { environmentFeatures: mapJson.environmentFeatures }
+                                        : undefined,
+                                );
+                            }
                         }
 
                         syncCatalogToState(pluginState);

@@ -5,6 +5,7 @@ node_modules/
 dist/
 *.tsbuildinfo
 .vite/
+native/**/target/
 
 # Secrets — never commit (use .env.example as a template)
 .env

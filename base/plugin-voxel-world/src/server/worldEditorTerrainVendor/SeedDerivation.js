@@ -85,10 +85,19 @@ export function deriveWorldFromSeed(seed, overrides = {}) {
     const oreRarity = 0.78 - d("ore") * 0.2;         // 0.78–0.58 (higher = more ores)
     const generateOres = d("oresOn") > 0.001;        // nearly all seeds get ores
 
-    // Water level: bias lower for more land; avoid water worlds
-    const seaLevelOffset = (d("sea") - 0.5) * 4 - 2;  // -3..+1 (tilt toward lower sea)
-    const baseSea = Math.floor(maxHeight * 0.42);     // ~42% of world height (more land)
-    const seaLevel = Math.max(28, Math.min(maxHeight - 12, baseSea + Math.round(seaLevelOffset)));
+    // Water level: tall worlds ~42% height; thin shells (≤48) use ~⅓ height so preview/16-high maps are not all "ocean"
+    const seaLevelOffset = (d("sea") - 0.5) * 4 - 2;
+    const maxY = maxHeight - 1;
+    let seaLevel;
+    if (maxHeight <= 48) {
+        const third = Math.max(1, Math.floor(maxHeight / 3));
+        const jitterScale = Math.max(0.2, maxHeight / 24);
+        const jitter = Math.round(seaLevelOffset * jitterScale);
+        seaLevel = Math.max(0, Math.min(maxY, third + jitter));
+    } else {
+        const baseSea = Math.floor(maxHeight * 0.42);
+        seaLevel = Math.max(28, Math.min(maxHeight - 12, baseSea + Math.round(seaLevelOffset)));
+    }
 
     // Scale: finer noise for rolling hills, multiple octaves handle detail
     const scale = 0.025 + d("scale") * 0.02;         // 0.025–0.045 (lower = larger features)

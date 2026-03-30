@@ -19,7 +19,9 @@
     "package": "npm run build:client && npm run build:server && npm run build:package",
     "build:client": "vite build --outDir dist/assets/__client",
     "build:server": "tsx ./scripts/build-server.ts",
-    "build:package": "tsx ./scripts/package.ts"
+    "build:package": "tsx ./scripts/package.ts",
+    "build:native": "pnpm --filter @hytopia.com/region-flatten-native run build",
+    "build:native:win": "cmd /c scripts\\build-native-msvc.cmd"
   },
   "dependencies": {
     "@hytopia.com/neo-core": "workspace:*",
@@ -40,6 +42,7 @@
     "@hytopia.com/neo-plugin-threejs-renderer": "workspace:*",
     "@hytopia.com/neo-plugin-voxel-world": "workspace:*",
     "@hytopia.com/neo-plugin-voxel-world-renderer": "workspace:*",
+    "@hytopia.com/region-flatten-native": "workspace:*",
     "@hytopia.com/neo-plugin-welcome-screen": "workspace:*",
     "@tailwindcss/vite": "^4.2.1",
     "archiver": "^7.0.1",

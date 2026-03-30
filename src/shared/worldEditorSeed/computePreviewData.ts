@@ -121,8 +121,8 @@ export function computePreviewData(settings: DerivedTerrainSettings, seedNum: nu
     }
 
     const roughness = settings.roughness || 1.0;
-    const baseY = Math.max(4, seaLevel - 20);
-    const heightRange = Math.min(maxHeight - 12, 48) * roughness;
+    const baseY = Math.max(0, Math.max(4, seaLevel - 20));
+    const heightRange = Math.max(1, Math.min(maxHeight - 12, 48) * roughness);
     const erodedHeightMap = new Float32Array(width * length);
     for (let z = 0; z < length; z++) {
         for (let x = 0; x < width; x++) {
@@ -264,8 +264,8 @@ export function computePreviewData(settings: DerivedTerrainSettings, seedNum: nu
             amplitude: 1.0,
             seed: seedNum,
         });
-        const baseY = Math.max(4, seaLevel - 20);
-        const heightRange = Math.min(maxHeight - 12, 48) * (settings.roughness || 1.0);
+        const baseY = Math.max(0, Math.max(4, seaLevel - 20));
+        const heightRange = Math.max(1, Math.min(maxHeight - 12, 48) * (settings.roughness || 1.0));
         const isFlat = settings.isCompletelyFlat === true;
         const flatF = settings.flatnessFactor || 0;
 

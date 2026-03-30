@@ -21,6 +21,13 @@ import { finished } from "node:stream/promises";
 import { gzipSync } from "node:zlib";
 
 import type { SeedPlacedEnvironmentFeature } from "./seedEnvironmentFeatures.js";
+import { mapBlocksRecordToSortedOptimizedChunks } from "./mapBlocksToOptimizedChunkList.js";
+import {
+    OPTIMIZED_MAP_CHUNK_VOLUME,
+    writeOptimizedMapBinaryFile,
+    writeThinProceduralOptimizedBin,
+    type RawBlockType as BinRawBlockType,
+} from "./optimizedMapBinary.js";
 
 /** Matches voxel server RawBlockType shape (subset used when writing map JSON). */
 export type SeedMapBlockType = {
@@ -33,11 +40,23 @@ export type SeedMapBlockType = {
     isCustom?: boolean;
 };
 
+/** One 16×256×16 column chunk while building optimized sidecars (editor + seed). */
+export type SeedOptimizedChunkBuilder = {
+    x: number;
+    z: number;
+    blocks: number[];
+};
+
 export type SeedTerrainMapJson = {
     blockTypes: SeedMapBlockType[];
     blocks: Record<string, number>;
     /** Optional GLB placements from seeded POI pass (see `placeSeedEnvironmentFeatures`). */
     environmentFeatures?: SeedPlacedEnvironmentFeature[];
+    /**
+     * Huge editor maps: voxels packed into column chunks only (no flat `blocks` object).
+     * Caller must write `writeMapJsonStubAndOptimizedSidecars` then discard this from JSON.
+     */
+    __neoPrebuiltChunks?: Record<string, SeedOptimizedChunkBuilder>;
 };
 
 const CHUNK_SIZE = 16;
@@ -47,6 +66,12 @@ const VOXEL_CHUNK_AREA = CHUNK_SIZE * CHUNK_SIZE;
 const VOXEL_CHUNK_VOLUME = CHUNK_SIZE * VOXEL_CHUNK_HEIGHT * CHUNK_SIZE;
 
 const SEA_LEVEL = 62;
+/**
+ * Thin / low-height worlds (`yMax` &lt; {@link SEA_LEVEL}): remapped overworld sea (Y≈62) scales into 0…`yMax`
+ * and was flooding 16-block shells. Cap the **water surface** Y so the table stays in the bottom layers only
+ * (surface top ≤ this index). Applies to experimental thin-shell + any custom seed with small `heightBlocks`.
+ */
+const THIN_WORLD_WATER_SURFACE_MAX_Y = 2;
 /** Match TerrainGenerator: shallow water sheet, not a tall column per XZ. */
 const SEED_WATER_COLUMN_MAX_DEPTH = 6;
 const BASE_HEIGHT = 36;
@@ -509,6 +534,12 @@ function effectiveSurfaceYForWorldHeight(rawSurface: number, yMax: number): numb
     return Math.max(0, Math.min(yMax, Math.floor(n * yMax)));
 }
 
+/** Remapped “sea” Y for thin shells, capped so water does not fill most of a low world. */
+function thinWorldRemappedSeaLevelY(yMax: number): number {
+    const mapped = effectiveSurfaceYForWorldHeight(SEA_LEVEL, yMax);
+    return Math.min(mapped, Math.min(yMax, THIN_WORLD_WATER_SURFACE_MAX_Y));
+}
+
 function pickSurfaceBlock(
     seed: number,
     biome: BiomeKind,
@@ -714,13 +745,7 @@ function placeOakTree(
     }
 }
 
-type SeedOptimizedChunkBuilder = {
-    x: number;
-    z: number;
-    blocks: number[];
-};
-
-function placeBlockInSeedOptimizedChunks(
+export function placeBlockInSeedOptimizedChunks(
     chunks: Record<string, SeedOptimizedChunkBuilder>,
     wx: number,
     y: number,
@@ -755,6 +780,47 @@ function encodeSeedOptimizedChunkBlocks(blocks: number[]): string {
     return gzipSync(raw).toString("base64");
 }
 
+function shouldWriteOptimizedJsonSidecar(chunkCount: number): boolean {
+    if (process.env.SANDBOX_WRITE_OPTIMIZED_JSON === "0" || process.env.SANDBOX_WRITE_OPTIMIZED_JSON === "false") {
+        return false;
+    }
+    const max = Number.parseInt(process.env.SANDBOX_OPTIMIZED_JSON_MAX_CHUNKS ?? "5000", 10);
+    const cap = Number.isFinite(max) && max > 0 ? max : 5000;
+    return chunkCount <= cap;
+}
+
+/**
+ * Writes `maps/Foo.optimized.bin` (+ optional JSON) next to `maps/Foo.json`.
+ * Use after huge editor packs where `blocks` was never materialized as a flat record.
+ */
+export async function writeMapJsonStubAndOptimizedSidecars(
+    mapJsonPath: string,
+    blockTypes: SeedMapBlockType[],
+    chunks: Record<string, SeedOptimizedChunkBuilder>,
+    hooks?: SeedGenProgress,
+    extras?: { environmentFeatures?: SeedPlacedEnvironmentFeature[] },
+): Promise<void> {
+    const feats = extras?.environmentFeatures;
+    const stub: Record<string, unknown> = { blockTypes, blocks: {} as Record<string, number> };
+    if (feats && feats.length > 0) {
+        stub.environmentFeatures = feats;
+    }
+    writeFileSync(mapJsonPath, JSON.stringify(stub, null, 2), "utf8");
+    const sidecarPath = mapJsonPath.replace(/\.json$/i, ".optimized.json");
+    await writeSeedOptimizedSidecarJson(sidecarPath, blockTypes, chunks, hooks);
+    if (feats && feats.length > 0) {
+        const sidecar = mapJsonPath.replace(/\.json$/i, ".environment-features.json");
+        try {
+            writeFileSync(sidecar, JSON.stringify({ version: 1, features: feats }, null, 2), "utf8");
+        } catch {
+            /* ignore */
+        }
+    }
+}
+
+/**
+ * Writes `*.optimized.bin` (always for streaming maps) and optionally `*.optimized.json` for tools / older loaders.
+ */
 async function writeSeedOptimizedSidecarJson(
     outPath: string,
     blockTypes: SeedMapBlockType[],
@@ -763,6 +829,29 @@ async function writeSeedOptimizedSidecarJson(
 ): Promise<void> {
     const sorted = Object.values(chunks).sort((a, b) => a.x - b.x || a.z - b.z);
     const n = sorted.length;
+    const binPath = outPath.replace(/\.optimized\.json$/i, ".optimized.bin");
+
+    await writeOptimizedMapBinaryFile(
+        binPath,
+        {
+            blockTypes: blockTypes as BinRawBlockType[],
+            chunks: sorted.map(c => ({ x: c.x, z: c.z, blocks: c.blocks })),
+            chunkVolume: OPTIMIZED_MAP_CHUNK_VOLUME,
+        },
+        progress
+            ? {
+                  onProgress: (pct, detail) => {
+                      progress.onProgress?.(pct, detail);
+                  },
+              }
+            : undefined,
+    );
+
+    if (!shouldWriteOptimizedJsonSidecar(n)) {
+        progress?.onProgress?.(100, `Wrote optimized .bin only (${n.toLocaleString()} chunks — JSON sidecar skipped; set SANDBOX_WRITE_OPTIMIZED_JSON=1 to force)`);
+        return;
+    }
+
     const chunkList: { x: number; z: number; blocks: string }[] = [];
     const stride = Math.max(1, Math.floor(n / 30));
     for (let i = 0; i < n; i++) {
@@ -770,7 +859,7 @@ async function writeSeedOptimizedSidecarJson(
         chunkList.push({ x: ch.x, z: ch.z, blocks: encodeSeedOptimizedChunkBlocks(ch.blocks) });
         if (progress && (i % stride === 0 || i === n - 1)) {
             const pct = 90 + Math.floor(((i + 1) / Math.max(1, n)) * 4);
-            progress.onProgress?.(pct, "Writing optimized sidecar…");
+            progress.onProgress?.(pct, "Writing optimized JSON sidecar…");
             await sleepYield();
         }
     }
@@ -981,15 +1070,35 @@ function loadSeedTerrainRuntime(options: GenerateSeedTerrainOptions): SeedTerrai
 }
 
 function streamingSeedMinColumns(): number {
-    /** Default 1.2e6 so 1000×1000 keeps in-RAM path with procedural trees (below threshold). */
+    /** Default 1.2e6 — only tiny worlds stay on the legacy in-RAM path. */
     const v = Number.parseInt(process.env.SANDBOX_SEED_STREAM_MIN_COLUMNS ?? "1200000", 10);
     return Number.isFinite(v) && v > 0 ? v : 1_200_000;
 }
+
+/** Estimated 16×16 column chunks (upper bound) — used for RAM / bake policy. */
+export function seedTerrainColumnChunkCountUbound(widthBlocks: number, depthBlocks: number): number {
+    return Math.ceil(widthBlocks / CHUNK_SIZE) * Math.ceil(depthBlocks / CHUNK_SIZE);
+}
+
+/**
+ * Baked or streamed seed maps retain one dense 16×256×16 buffer per column chunk for `.optimized.bin`.
+ * Above this count, prefer thin procedural (on-demand columns) unless {@link SANDBOX_SEED_FULL_BAKE_MAX_CHUNKS} is raised.
+ */
+export function seedTerrainMaxFullBakeChunks(): number {
+    const v = Number.parseInt(process.env.SANDBOX_SEED_FULL_BAKE_MAX_CHUNKS ?? "20000", 10);
+    return Number.isFinite(v) && v > 0 ? v : 20_000;
+}
+
+/** Above this X or Z extent (exclusive) or Y (exclusive), prefer streaming to disk vs sync bake. */
+const SEED_STREAM_OVER_FLAT_DIM = 1000;
+const SEED_STREAM_OVER_HEIGHT = 16;
 
 /**
  * When true, stream map JSON + optimized sidecar (bounded RAM). Procedural trees are skipped.
  * Thin worlds with a huge XZ footprint (e.g. 1000×1000×16) must stream: an in-memory `blocks`
  * object with millions of string keys becomes extremely slow and looks “stuck” around mid %.
+ * Worlds **larger than** 1000×1000×16 (any axis) also stream so 1000×1000×64 does not use the sync
+ * editor path (~1M columns under the old 1.2M column threshold).
  */
 export function seedTerrainShouldStreamToDisk(
     widthBlocks: number,
@@ -1001,18 +1110,37 @@ export function seedTerrainShouldStreamToDisk(
     if (h <= 48 && cols >= 350_000) {
         return true;
     }
+    const largerThanPresetFootprint =
+        widthBlocks > SEED_STREAM_OVER_FLAT_DIM ||
+        depthBlocks > SEED_STREAM_OVER_FLAT_DIM ||
+        h > SEED_STREAM_OVER_HEIGHT;
+    /** One chunk plane — skip stream for degenerate sizes (keep tiny “tall pillar” maps on sync if below min columns). */
+    const minColsForFootprintStream = CHUNK_SIZE * CHUNK_SIZE;
+    if (largerThanPresetFootprint && cols >= minColsForFootprintStream) {
+        return true;
+    }
     return cols >= streamingSeedMinColumns();
 }
 
 /**
  * Experimental thin-shell worlds (e.g. 1000×1000×16): generate columns at play time instead of storing the full map.
- * Does not apply to small/medium/large presets (taller than 48 blocks or horizontal extent &lt; 512).
+ * When column-chunk count exceeds {@link seedTerrainMaxFullBakeChunks}, also uses this path (up to height 256) so huge XZ
+ * bakes do not OOM on `.optimized.bin` buffers.
  */
 export function seedTerrainUseRuntimeProceduralOnly(
     widthBlocks: number,
     depthBlocks: number,
     heightBlocks: number,
 ): boolean {
+    const chunkCount = seedTerrainColumnChunkCountUbound(widthBlocks, depthBlocks);
+    if (
+        chunkCount > seedTerrainMaxFullBakeChunks()
+        && widthBlocks >= 32
+        && depthBlocks >= 32
+        && heightBlocks <= 256
+    ) {
+        return true;
+    }
     if (heightBlocks > 48) {
         return false;
     }
@@ -1086,6 +1214,13 @@ export async function writeThinProceduralSeedMapFiles(
         thinProcedural: meta,
     };
     writeFileSync(sidecarPath, JSON.stringify(optimizedPayload, null, 2));
+    const binPath = sidecarPath.replace(/\.optimized\.json$/i, ".optimized.bin");
+    try {
+        await writeThinProceduralOptimizedBin(binPath, rt.blockTypes as BinRawBlockType[], meta);
+    } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        console.warn(`[seedTerrain] could not write ${binPath}: ${msg}`);
+    }
     progress?.onProgress?.(100, "Procedural world ready (terrain generated on demand).");
 }
 
@@ -1120,7 +1255,7 @@ function runSeedTerrainSingleColumn(
     const rawSurface = surfaceHeight(seedNum, wx, wz, biome);
     const surfaceY = effectiveSurfaceYForWorldHeight(rawSurface, yMax);
     /** Underwater “riverbed” dirt must use the same vertical scale as terrain (thin worlds are not y&lt;62). */
-    const seaLevelYForWorld = yMax >= SEA_LEVEL ? SEA_LEVEL : effectiveSurfaceYForWorldHeight(SEA_LEVEL, yMax);
+    const seaLevelYForWorld = yMax >= SEA_LEVEL ? SEA_LEVEL : thinWorldRemappedSeaLevelY(yMax);
     const crustBottom = Math.max(0, surfaceY - (CRUST_DEPTH_BLOCKS - 1));
 
     let soilDepth = biome === "mountain" ? 1 : biome === "desert" ? 0 : 3;
@@ -1214,7 +1349,7 @@ function runSeedTerrainSingleColumn(
             }
         }
         else if (yMax < SEA_LEVEL) {
-            const thinSeaY = effectiveSurfaceYForWorldHeight(SEA_LEVEL, yMax);
+            const thinSeaY = thinWorldRemappedSeaLevelY(yMax);
             if (thinSeaY > surfaceY) {
                 const waterTop = Math.min(thinSeaY, yMax);
                 const waterBottom = Math.max(surfaceY + 1, waterTop - SEED_WATER_COLUMN_MAX_DEPTH + 1);
@@ -1382,6 +1517,52 @@ export async function writeSeedMapJsonToFile(
         }
         catch {
             /* ignore sidecar write errors (read-only dir, etc.) */
+        }
+    }
+
+    const baseSidecar = filePath.replace(/\.json$/i, "");
+    const binPath = `${baseSidecar}.optimized.bin`;
+    const sortedChunks = mapBlocksRecordToSortedOptimizedChunks(blocks);
+    try {
+        await writeOptimizedMapBinaryFile(
+            binPath,
+            {
+                blockTypes: blockTypes as BinRawBlockType[],
+                chunks: sortedChunks,
+                chunkVolume: OPTIMIZED_MAP_CHUNK_VOLUME,
+            },
+            hooks
+                ? {
+                      onProgress: (pct, detail) => {
+                          hooks.onProgress?.(pct, detail);
+                      },
+                  }
+                : undefined,
+        );
+    } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        console.warn(`[seedTerrain] could not write ${binPath}: ${msg}`);
+    }
+
+    if (shouldWriteOptimizedJsonSidecar(sortedChunks.length)) {
+        const jsonPath = `${baseSidecar}.optimized.json`;
+        const chunkList: { x: number; z: number; blocks: string }[] = [];
+        const n = sortedChunks.length;
+        const stride = Math.max(1, Math.floor(n / 30));
+        for (let i = 0; i < n; i++) {
+            const ch = sortedChunks[i]!;
+            chunkList.push({ x: ch.x, z: ch.z, blocks: encodeSeedOptimizedChunkBlocks(ch.blocks) });
+            if (hooks && (i % stride === 0 || i === n - 1)) {
+                const pct = 96 + Math.floor(((i + 1) / Math.max(1, n)) * 3);
+                hooks.onProgress?.(Math.min(99, pct), "Writing optimized JSON sidecar…");
+                await sleepYield();
+            }
+        }
+        try {
+            writeFileSync(jsonPath, JSON.stringify({ version: 3, blockTypes, chunks: chunkList }, null, 2), "utf8");
+        } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            console.warn(`[seedTerrain] could not write ${jsonPath}: ${msg}`);
         }
     }
 }

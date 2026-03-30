@@ -41,6 +41,6 @@ export class SandboxWorldSelectState extends PluginState {
     @type("number") mapLoadPercent = 0;
     @type("string") mapLoadPhase = "";
     @type("string") mapLoadDetail = "";
-    /** Increments every second while loading (shows server is alive during JSON.parse). */
+    /** Whole seconds since load started (wall clock on server; synced with map progress). */
     @type("number") mapLoadHeartbeat = 0;
 }

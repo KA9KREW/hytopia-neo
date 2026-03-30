@@ -67,7 +67,7 @@ function shuffleInPlace<T>(arr: T[], rng: () => number): void {
     }
 }
 
-function liquidBlockIds(blockTypes: SeedMapBlockType[]): Set<number> {
+export function liquidBlockIds(blockTypes: SeedMapBlockType[]): Set<number> {
     const s = new Set<number>();
     for (const b of blockTypes) {
         const n = (b.name ?? "").toLowerCase();
@@ -227,19 +227,30 @@ function isRoughlyFlat(
 const FLAT_RADIUS: Record<"city" | "town" | "farm", number> = { city: 5, town: 4, farm: 3 };
 const FLAT_DELTA: Record<"city" | "town" | "farm", number> = { city: 4, town: 5, farm: 6 };
 
-export function placeSeedEnvironmentFeatures(
+function surfaceAtFromHeightMap(
+    surfaceMaxY: Map<string, number>,
+    widthBlocks: number,
+    depthBlocks: number,
+): (x: number, z: number) => number | null {
+    return (x: number, z: number) => {
+        if (x < 0 || z < 0 || x >= widthBlocks || z >= depthBlocks) {
+            return null;
+        }
+        const y = surfaceMaxY.get(`${x},${z}`);
+        return y === undefined ? null : y;
+    };
+}
+
+function placeSeedEnvironmentFeaturesWithSurface(
     seedNum: number,
     widthBlocks: number,
     depthBlocks: number,
-    blockTypes: SeedMapBlockType[],
-    blocks: Record<string, number>,
+    surfaceAt: (x: number, z: number) => number | null,
     opts: SeedEnvironmentFeaturesOptions,
 ): SeedPlacedEnvironmentFeature[] {
     const entries = loadSeedEnvironmentManifest(opts.manifestPath);
     const pools = poolsByKind(entries, opts.modelsBaseUrl);
 
-    const liquids = liquidBlockIds(blockTypes);
-    const surfaceAt = buildTopSolidY(blocks, liquids, widthBlocks, depthBlocks);
     const rng = mulberry32((seedNum ^ 0x9e3779b9) >>> 0);
 
     const kinds: Array<"city" | "town" | "farm"> = [
@@ -295,4 +306,29 @@ export function placeSeedEnvironmentFeatures(
     }
 
     return placed;
+}
+
+/** POI placement when you already have highest solid (non-liquid) Y per column — no full `blocks` record. */
+export function placeSeedEnvironmentFeaturesFromSurfaceHeights(
+    seedNum: number,
+    widthBlocks: number,
+    depthBlocks: number,
+    surfaceMaxY: Map<string, number>,
+    opts: SeedEnvironmentFeaturesOptions,
+): SeedPlacedEnvironmentFeature[] {
+    const surfaceAt = surfaceAtFromHeightMap(surfaceMaxY, widthBlocks, depthBlocks);
+    return placeSeedEnvironmentFeaturesWithSurface(seedNum, widthBlocks, depthBlocks, surfaceAt, opts);
+}
+
+export function placeSeedEnvironmentFeatures(
+    seedNum: number,
+    widthBlocks: number,
+    depthBlocks: number,
+    blockTypes: SeedMapBlockType[],
+    blocks: Record<string, number>,
+    opts: SeedEnvironmentFeaturesOptions,
+): SeedPlacedEnvironmentFeature[] {
+    const liquids = liquidBlockIds(blockTypes);
+    const surfaceAt = buildTopSolidY(blocks, liquids, widthBlocks, depthBlocks);
+    return placeSeedEnvironmentFeaturesWithSurface(seedNum, widthBlocks, depthBlocks, surfaceAt, opts);
 }
